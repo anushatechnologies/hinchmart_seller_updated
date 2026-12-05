@@ -1,4 +1,4 @@
-﻿import axios from 'axios';
+import axios from 'axios';
 import { auth } from '../config/firebase.js';
 import { db } from '../mock/db.js';
 import { formatNameFromEmail } from '../utils/formatters.js';
