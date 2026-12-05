@@ -103,32 +103,38 @@ export function LoginPage() {
       });
 
       // Strict Admin Approval & Role Check
+      const role = String(user?.role || user?.claims?.role || '').toUpperCase();
+      const isAdminRole = role === 'ADMIN' || role === 'ROLE_ADMIN' || role === 'SUPER_ADMIN';
+      const isSellerRole = role === 'SELLER' || role === 'ROLE_SELLER';
+      const isCustomerRole = role === 'CUSTOMER' || role === 'ROLE_CUSTOMER';
+
       const vStatus = String(user?.verificationStatus || result?.seller?.verificationStatus || '').toUpperCase();
       const oStatus = String(user?.onboardingStatus || result?.seller?.onboardingStatus || '').toUpperCase();
       const st = String(user?.status || result?.seller?.status || '').toUpperCase();
 
       const isExplicitlyPending =
+        isCustomerRole ||
         localStorage.getItem('seller_approved') === 'false' ||
         vStatus === 'PENDING' ||
+        oStatus === 'PENDING' ||
         oStatus === 'PENDING_REVIEW' ||
         st === 'PENDING';
 
       const isApproved =
-        !isExplicitlyPending && (
+        isAdminRole ||
+        isSellerRole ||
+        (!isExplicitlyPending && (
           localStorage.getItem('seller_approved') === 'true' ||
           user?.verified === true ||
           result?.seller?.verified === true ||
           ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(vStatus) ||
           ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(oStatus) ||
           ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(st)
-        );
+        ));
 
-      const role = String(user?.role || user?.claims?.role || '').toUpperCase();
-      if (role.includes('ADMIN')) {
+      if (isApproved) {
         navigate('/seller/dashboard');
-      } else if (isApproved) {
-        navigate('/seller/dashboard');
-      } else if (user?.sellerId || result?.seller?.id) {
+      } else if (user?.sellerId || result?.seller?.sellerId || result?.seller?.id) {
         addToast({
           title: 'Account Under Review',
           message: 'Your seller account is awaiting administrator approval before accessing the dashboard.',
@@ -313,32 +319,38 @@ export function LoginPage() {
         type: 'success',
       });
 
+      const otpRole = String(res.user?.role || res.seller?.role || '').toUpperCase();
+      const isOtpAdminRole = otpRole === 'ADMIN' || otpRole === 'ROLE_ADMIN' || otpRole === 'SUPER_ADMIN';
+      const isOtpSellerRole = otpRole === 'SELLER' || otpRole === 'ROLE_SELLER';
+      const isOtpCustomerRole = otpRole === 'CUSTOMER' || otpRole === 'ROLE_CUSTOMER';
+
       const otpVStatus = String(res.seller?.verificationStatus || res.user?.verificationStatus || '').toUpperCase();
       const otpOStatus = String(res.seller?.onboardingStatus || res.user?.onboardingStatus || '').toUpperCase();
       const otpSt = String(res.seller?.status || res.user?.status || '').toUpperCase();
 
       const isOtpExplicitlyPending =
+        isOtpCustomerRole ||
         localStorage.getItem('seller_approved') === 'false' ||
         otpVStatus === 'PENDING' ||
+        otpOStatus === 'PENDING' ||
         otpOStatus === 'PENDING_REVIEW' ||
         otpSt === 'PENDING';
 
       const isOtpApproved =
-        !isOtpExplicitlyPending && (
+        isOtpAdminRole ||
+        isOtpSellerRole ||
+        (!isOtpExplicitlyPending && (
           localStorage.getItem('seller_approved') === 'true' ||
           res.seller?.verified === true ||
           res.user?.verified === true ||
           ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(otpVStatus) ||
           ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(otpOStatus) ||
           ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(otpSt)
-        );
+        ));
 
-      const otpRole = String(res.user?.role || res.seller?.role || '').toUpperCase();
-      if (otpRole.includes('ADMIN')) {
+      if (isOtpApproved) {
         navigate('/seller/dashboard');
-      } else if (isOtpApproved) {
-        navigate('/seller/dashboard');
-      } else if (res.seller?.id || res.user?.sellerId) {
+      } else if (res.seller?.sellerId || res.seller?.id || res.user?.sellerId) {
         addToast({
           title: 'Account Under Review',
           message: 'Your seller account is awaiting administrator approval before accessing the dashboard.',

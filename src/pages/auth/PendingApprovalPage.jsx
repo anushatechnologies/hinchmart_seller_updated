@@ -23,12 +23,18 @@ import { useAuthStore } from '../../store/authStore';
 import { sellerOnboardingService } from '../../services/sellerOnboarding.service';
 import { useUIStore } from '../../store/uiStore';
 import { db } from '../../mock/db';
-import { apiClient, markSellerApiAllowed } from '../../services/apiClient';
+import {
+  apiClient,
+  markSellerApiAllowed,
+  syncBackendSession,
+  canAccessSellerApi,
+  USE_MOCK_API,
+} from '../../services/apiClient';
 import { auth } from '../../config/firebase';
 
 export function PendingApprovalPage() {
   const navigate = useNavigate();
-  const { user, sellerProfile, logout: authLogout } = useSellerAuth();
+  const { user, sellerProfile, logout: authLogout, refreshProfile } = useSellerAuth();
   const { user: storeUser, logout: storeLogout } = useAuthStore();
   const addToast = useUIStore((state) => state.addToast);
 
@@ -89,62 +95,85 @@ export function PendingApprovalPage() {
     sellerData?.gstin ||
     '';
 
-  // Check live approval status from backend and local state
+  // Check live approval status from backend (never trust seeded mock db.getSeller() in live mode)
   const checkStatus = async (showToast = true) => {
-    const activeId = sellerId || storeUser?.sellerId || db.getSeller()?.id || (typeof localStorage !== 'undefined' ? localStorage.getItem('sellerId') : null);
+    const activeId =
+      sellerId ||
+      storeUser?.sellerId ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('sellerId') : null) ||
+      (USE_MOCK_API ? db.getSeller()?.id : null);
 
     setIsChecking(true);
     try {
-      // 1. Check local seller registration status
-      const currentLocalSeller = db.getSeller();
-      const localApproved =
-        (typeof localStorage !== 'undefined' && localStorage.getItem('seller_approved') === 'true') ||
-        ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(currentLocalSeller?.verificationStatus || '').toUpperCase()) ||
-        ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(currentLocalSeller?.onboardingStatus || '').toUpperCase()) ||
-        ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(currentLocalSeller?.status || '').toUpperCase()) ||
-        Boolean(currentLocalSeller?.verified);
+      // 1. In mock mode only, allow local mock DB approval state
+      const currentLocalSeller = USE_MOCK_API ? db.getSeller() : null;
+      const localApproved = USE_MOCK_API
+        ? (typeof localStorage !== 'undefined' && localStorage.getItem('seller_approved') === 'true') ||
+          ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(currentLocalSeller?.verificationStatus || '').toUpperCase()) ||
+          ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(currentLocalSeller?.onboardingStatus || '').toUpperCase()) ||
+          ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(currentLocalSeller?.status || '').toUpperCase()) ||
+          Boolean(currentLocalSeller?.verified)
+        : false;
 
-      // 2. Check live backend status through multiple resilient strategies
+      // 2. Check live backend status cleanly without spamming 403 endpoints
       let backendApproved = false;
+      let isBackendCustomer = false;
       let oStatus = '';
       let vStatus = '';
 
-      // Strategy A: Refresh Firebase token & verify role via POST /api/auth/sync
-      try {
-        const currentUser = auth?.currentUser;
-        if (currentUser && typeof currentUser.getIdToken === 'function') {
-          const freshToken = await currentUser.getIdToken(true);
-          const syncRes = await apiClient.post(
-            '/api/auth/sync',
-            { email: currentUser.email, phone: currentUser.phoneNumber || '' },
-            { headers: { Authorization: `Bearer ${freshToken}` }, timeout: 4000 }
-          );
-          const syncData = syncRes?.data?.data || syncRes?.data;
+      // Strategy A: Refresh Firebase token & verify role via deduplicated POST /api/auth/sync
+      if (!USE_MOCK_API) {
+        try {
+          const syncData = await syncBackendSession({}, { forceRefresh: true });
           if (syncData) {
             const role = String(syncData.role || '').toUpperCase();
-            const onboardingStat = String(syncData.onboardingStatus || '').toUpperCase();
-            if (role === 'SELLER' || role.includes('SELLER') || onboardingStat === 'VERIFIED' || onboardingStat === 'APPROVED') {
+            const onboardingStat = String(
+              syncData.onboardingStatus || syncData.verificationStatus || syncData.status || ''
+            ).toUpperCase();
+            isBackendCustomer = role === 'CUSTOMER' || role === 'ROLE_CUSTOMER';
+            const isRoleApproved =
+              role === 'SELLER' ||
+              role === 'ROLE_SELLER' ||
+              role === 'ADMIN' ||
+              role === 'ROLE_ADMIN' ||
+              role === 'SUPER_ADMIN';
+
+            if (isRoleApproved || (!isBackendCustomer && ['VERIFIED', 'APPROVED', 'ACTIVE'].includes(onboardingStat))) {
               backendApproved = true;
-              if (syncData.accessToken) {
-                localStorage.setItem('hinchmart_seller_token', syncData.accessToken);
-                localStorage.setItem('accessToken', syncData.accessToken);
-                localStorage.setItem('sellerToken', syncData.accessToken);
-                localStorage.setItem('authToken', syncData.accessToken);
+              if (typeof localStorage !== 'undefined') {
+                if (syncData.accessToken) {
+                  localStorage.setItem('hinchmart_seller_token', syncData.accessToken);
+                  localStorage.setItem('accessToken', syncData.accessToken);
+                  localStorage.setItem('sellerToken', syncData.accessToken);
+                  localStorage.setItem('authToken', syncData.accessToken);
+                }
+                if (syncData.sellerId) {
+                  localStorage.setItem('sellerId', String(syncData.sellerId));
+                  localStorage.setItem('hinchmart_seller_id', String(syncData.sellerId));
+                }
+                if (role) {
+                  localStorage.setItem('seller_role', role);
+                }
               }
-              if (syncData.sellerId) {
-                localStorage.setItem('sellerId', String(syncData.sellerId));
-                localStorage.setItem('hinchmart_seller_id', String(syncData.sellerId));
-              }
+            } else if (isBackendCustomer && typeof localStorage !== 'undefined') {
+              localStorage.setItem('seller_role', 'CUSTOMER');
+              localStorage.setItem('seller_approved', 'false');
             }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
 
-      // Strategy B: Check seller onboarding summary endpoint if activeId is present
-      if (!backendApproved && activeId) {
+      // Strategy B: Only query seller onboarding summary if backend didn't explicitly return ROLE_CUSTOMER
+      if (
+        !USE_MOCK_API &&
+        !backendApproved &&
+        !isBackendCustomer &&
+        activeId &&
+        canAccessSellerApi(`/api/seller/onboarding/${activeId}/summary`)
+      ) {
         try {
           const summary = await sellerOnboardingService.getOnboardingSummary(activeId);
-          if (summary) {
+          if (summary && !summary.isMock) {
             setSellerData(summary);
             oStatus = String(
               summary.onboardingStatus ||
@@ -170,8 +199,14 @@ export function PendingApprovalPage() {
         } catch (_) {}
       }
 
-      // Strategy C: Probe protected seller API (Spring Boot returns 200 OK once role is ROLE_SELLER)
-      if (!backendApproved) {
+      // Strategy C: Only probe /api/seller/products when manually clicked AND not already confirmed ROLE_CUSTOMER
+      if (
+        !USE_MOCK_API &&
+        !backendApproved &&
+        !isBackendCustomer &&
+        showToast &&
+        canAccessSellerApi('/api/seller/products')
+      ) {
         try {
           const probeRes = await apiClient.get('/api/seller/products', { params: { limit: 1 }, timeout: 8000 });
           if (probeRes.status === 200) {
@@ -186,6 +221,7 @@ export function PendingApprovalPage() {
         setApprovalStatus('APPROVED');
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem('seller_approved', 'true');
+          localStorage.setItem('seller_role', 'SELLER');
           localStorage.setItem('seller_onboarding_status', 'VERIFIED');
           if (activeId && !localStorage.getItem('sellerId')) {
             localStorage.setItem('sellerId', String(activeId));
@@ -199,6 +235,9 @@ export function PendingApprovalPage() {
           status: 'ACTIVE',
           verified: true,
         });
+        if (typeof refreshProfile === 'function') {
+          await refreshProfile().catch(() => {});
+        }
 
         if (showToast) {
           addToast({
@@ -241,10 +280,10 @@ export function PendingApprovalPage() {
     // Check approval status immediately on load
     checkStatus(false);
 
-    // Responsive poll every 3 seconds so the moment admin approves, dashboard opens
+    // Poll every 15 seconds so approval unlocks automatically without spamming backend endpoints
     const pollInterval = setInterval(() => {
       checkStatus(false);
-    }, 3000);
+    }, 15000);
 
     const handleStorageChange = (e) => {
       if (e.key === 'seller_approved' && e.newValue === 'true') {

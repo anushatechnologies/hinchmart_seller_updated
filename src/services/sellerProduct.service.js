@@ -361,8 +361,11 @@ export const sellerProductService = {
     let livePublicProducts = [];
     if (!USE_MOCK_API) {
       try {
+        const sellerProductsPromise = canAccessSellerApi('/api/seller/products')
+          ? apiClient.get('/api/seller/products', { params: { limit: 100 }, timeout: 5000 })
+          : Promise.reject(new Error('Seller products API forbidden for current role'));
         const [sellerRes, pubRes] = await Promise.allSettled([
-          apiClient.get('/api/seller/products', { params: { limit: 100 }, timeout: 5000 }),
+          sellerProductsPromise,
           apiClient.get('/api/products', { params: { limit: 100 }, timeout: 5000 }),
         ]);
 
@@ -1024,8 +1027,16 @@ export const sellerProductService = {
         let response = null;
         try {
           // 1. Try dedicated seller endpoint: GET /api/seller/products/{id}
-          response = await apiClient.get(`/api/seller/products/${lookupId}`, { timeout: 8000 });
+          if (
+            canAccessSellerApi('/api/seller/products') &&
+            canAccessSellerApi(`/api/seller/products/${lookupId}`)
+          ) {
+            response = await apiClient.get(`/api/seller/products/${lookupId}`, { timeout: 8000 });
+          }
         } catch (sellerErr) {
+          response = null;
+        }
+        if (!response) {
           // 2. Try public catalog endpoint: GET /api/products/{id}
           try {
             response = await apiClient.get(`/api/products/${lookupId}`, { timeout: 8000 });

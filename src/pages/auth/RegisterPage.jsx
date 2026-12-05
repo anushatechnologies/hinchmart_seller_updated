@@ -42,7 +42,7 @@ import { BrandLogo } from '../../components/common/BrandLogo';
 import { sellerOnboardingService, extractApiErrorMessage, mapBackendErrorToFieldErrors } from '../../services/sellerOnboarding.service';
 import { authService } from '../../services/authService';
 import { auth, createUserWithEmailAndPassword, signInWithEmailAndPassword } from '../../firebase/firebaseConfig';
-import apiClient from '../../api/apiClient';
+import apiClient, { syncBackendSession } from '../../api/apiClient';
 import { db } from '../../mock/db.js';
 import { compressImageFile } from '../../utils/imageCompressor.js';
 import { saveStoredKycPhoto } from '../../utils/documentPhotoUtils.js';
@@ -95,24 +95,6 @@ export function RegisterPage() {
   const { register: registerSeller, isAuthenticated, isLoading, onboardingSellerId, setOnboardingSellerId } = useAuthStore();
   const addToast = useUIStore((state) => state.addToast);
 
-  // Redirection guard: If seller already completed registration or is pending/approved, route immediately
-  useEffect(() => {
-    const isPending =
-      typeof localStorage !== 'undefined' &&
-      (localStorage.getItem('seller_onboarding_status') === 'PENDING' ||
-        localStorage.getItem('seller_approved') === 'false');
-    const isApproved =
-      typeof localStorage !== 'undefined' && localStorage.getItem('seller_approved') === 'true';
-
-    if (isPending || isAuthenticated) {
-      if (isApproved) {
-        navigate('/seller/dashboard', { replace: true });
-      } else {
-        navigate('/pending-approval', { replace: true });
-      }
-    }
-  }, [isAuthenticated, navigate]);
-
   const initialMobile = location.state?.verifiedMobile || '';
 
   // 5 Steps: 1 (Personal KYC & Credentials) | 2 (Business & Tax) | 3 (Bank & Settlement) | 4 (Documents) | 5 (Success)
@@ -120,6 +102,30 @@ export function RegisterPage() {
   const [sellerId, setSellerId] = useState(onboardingSellerId || '');
   const [stepLoading, setStepLoading] = useState(null);
   const [onboardingSummary, setOnboardingSummary] = useState(null);
+
+  // Redirection guard: If seller already completed registration or is approved, route appropriately
+  // Never interrupt an active multi-step registration started in this tab
+  useEffect(() => {
+    const registrationInProgress =
+      typeof sessionStorage !== 'undefined' &&
+      sessionStorage.getItem('hinchmart_registration_in_progress') === 'true';
+    if (registrationInProgress || currentStep > 1 || stepLoading !== null) {
+      return;
+    }
+
+    const isApproved =
+      typeof localStorage !== 'undefined' && localStorage.getItem('seller_approved') === 'true';
+    const hasSubmittedPending =
+      typeof localStorage !== 'undefined' &&
+      localStorage.getItem('seller_approved') === 'false' &&
+      Boolean(localStorage.getItem('sellerId'));
+
+    if (isApproved) {
+      navigate('/seller/dashboard', { replace: true });
+    } else if (hasSubmittedPending && isAuthenticated) {
+      navigate('/pending-approval', { replace: true });
+    }
+  }, [isAuthenticated, navigate, currentStep, stepLoading]);
 
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -486,6 +492,9 @@ export function RegisterPage() {
     if (!validateStep1()) return;
 
     setStepLoading(1);
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem('hinchmart_registration_in_progress', 'true');
+    }
     const cleanMobile = String(formData.mobileNumber || '').replace(/\D/g, '').slice(-10);
     try {
       // 1. Register or Authenticate with Firebase
@@ -511,35 +520,17 @@ export function RegisterPage() {
         }
       }
 
-      // 2. Synchronize user with Spring Boot backend: POST /api/auth/sync
+      // 2. Synchronize user with Spring Boot backend via deduplicated POST /api/auth/sync
       let syncedSellerId = null;
-      if (firebaseUser && typeof firebaseUser.getIdToken === 'function') {
+      if (firebaseUser) {
         try {
-          const token = await firebaseUser.getIdToken();
-          const syncRes = await apiClient.post(
-            '/api/auth/sync',
-            {
-              firebaseIdToken: token,
-              role: 'SELLER',
-              name: formData.fullName,
-              phone: formData.mobileNumber,
-              email: formData.email,
-            },
-            {
-              headers: { Authorization: `Bearer ${token}` },
-            }
-          );
-          const syncData = syncRes?.data?.data || syncRes?.data;
-          if (syncData?.accessToken && typeof localStorage !== 'undefined') {
-            localStorage.setItem('hinchmart_seller_token', syncData.accessToken);
-            localStorage.setItem('accessToken', syncData.accessToken);
-            localStorage.setItem('sellerToken', syncData.accessToken);
-            localStorage.setItem('authToken', syncData.accessToken);
-            if (syncData.sellerId) {
-              localStorage.setItem('sellerId', String(syncData.sellerId));
-              localStorage.setItem('hinchmart_seller_id', String(syncData.sellerId));
-              syncedSellerId = syncData.sellerId;
-            }
+          const syncData = await syncBackendSession({
+            name: formData.fullName,
+            phone: cleanMobile ? `+91${cleanMobile}` : undefined,
+            email: formData.email,
+          });
+          if (syncData?.sellerId) {
+            syncedSellerId = syncData.sellerId;
           }
         } catch (syncErr) {
           console.warn('Sync notice in step 1:', syncErr.message);
@@ -802,38 +793,11 @@ export function RegisterPage() {
 
       // Attempt to ensure current Firebase token is synchronized if available
       try {
-        const currentUser = auth?.currentUser;
-        if (currentUser && typeof currentUser.getIdToken === 'function') {
-          const fbToken = await currentUser.getIdToken();
-          const syncRes = await apiClient.post(
-            '/api/auth/sync',
-            {
-              firebaseIdToken: fbToken,
-              role: 'SELLER',
-              name: formData.fullName,
-              phone: formData.mobileNumber,
-              email: formData.email,
-            },
-            {
-              headers: { Authorization: `Bearer ${fbToken}` },
-              timeout: 15000,
-            }
-          );
-          const syncData = syncRes?.data?.data || syncRes?.data;
-          if (syncData?.accessToken && typeof localStorage !== 'undefined') {
-            if (currentUser.uid) {
-              localStorage.setItem('hinchmart_seller_uid', currentUser.uid);
-            }
-            localStorage.setItem('hinchmart_seller_token', syncData.accessToken);
-            localStorage.setItem('accessToken', syncData.accessToken);
-            localStorage.setItem('sellerToken', syncData.accessToken);
-            localStorage.setItem('authToken', syncData.accessToken);
-            if (syncData.sellerId) {
-              localStorage.setItem('hinchmart_seller_id', String(syncData.sellerId));
-              localStorage.setItem('sellerId', String(syncData.sellerId));
-            }
-          }
-        }
+        await syncBackendSession({
+          name: formData.fullName,
+          phone: cleanMobile ? `+91${cleanMobile}` : undefined,
+          email: formData.email,
+        });
       } catch (tokenSyncErr) {
         console.warn('Firebase token sync in finalSubmit notice:', tokenSyncErr.message);
       }
@@ -952,6 +916,10 @@ export function RegisterPage() {
         message: 'Your seller onboarding has been submitted for admin verification.',
         type: 'success',
       });
+
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem('hinchmart_registration_in_progress');
+      }
 
       // Navigate to /pending-approval so the URL updates and refresh stays on Pending page
       navigate('/pending-approval', { replace: true });

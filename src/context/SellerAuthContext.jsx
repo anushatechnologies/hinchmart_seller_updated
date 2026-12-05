@@ -14,6 +14,7 @@ import apiClient, {
   markSellerApiAllowed,
   clearStoredBackendTokens,
   getStoredBackendToken,
+  syncBackendSession,
   USE_MOCK_API,
 } from '../api/apiClient.js';
 import { db } from '../mock/db.js';
@@ -34,6 +35,9 @@ function clearLocalSellerSession() {
   if (typeof localStorage !== 'undefined') {
     SESSION_METADATA_KEYS.forEach((k) => localStorage.removeItem(k));
   }
+  if (typeof sessionStorage !== 'undefined') {
+    sessionStorage.removeItem('hinchmart_registration_in_progress');
+  }
   resetSellerApiPermissions();
   db.logout();
   useAuthStore.setState({ isAuthenticated: false, user: null, token: null });
@@ -49,16 +53,15 @@ export const SellerAuthProvider = ({ children }) => {
   const activeSyncPromises = React.useRef(new Map());
 
   // Synchronize user with Spring Boot backend (POST /api/auth/sync)
-  const syncWithBackend = async (firebaseUser, extraData = {}) => {
+  const syncWithBackend = async (firebaseUser, extraData = {}, forceRefresh = false) => {
     if (!firebaseUser) return null;
     const uid = firebaseUser.uid;
-    if (activeSyncPromises.current.has(uid)) {
+    if (!forceRefresh && activeSyncPromises.current.has(uid)) {
       return activeSyncPromises.current.get(uid);
     }
 
     const syncPromise = (async () => {
       try {
-        const token = await firebaseUser.getIdToken();
         const previousUid =
           typeof localStorage !== 'undefined' ? localStorage.getItem('hinchmart_seller_uid') : null;
         const uidChanged = Boolean(previousUid && previousUid !== firebaseUser.uid);
@@ -80,25 +83,15 @@ export const SellerAuthProvider = ({ children }) => {
         let profile = null;
 
         try {
-          const response = await apiClient.post(
-            '/api/auth/sync',
+          profile = await syncBackendSession(
             {
-              firebaseIdToken: token,
-              role: 'SELLER',
               name: extraData.name || firebaseUser.displayName || 'Authorized Seller',
-              phone: extraData.phone || firebaseUser.phoneNumber || '',
+              phone: extraData.phone || firebaseUser.phoneNumber || undefined,
               email: firebaseUser.email,
             },
-            {
-              headers: { Authorization: `Bearer ${token}` },
-              timeout: 15000,
-            }
+            { forceRefresh }
           );
-          profile = response.data?.data || response.data;
         } catch (syncErr) {
-          // HTTP 403 Forbidden is normal for new accounts prior to completed seller KYC in Spring Security
-          // HTTP 409 Conflict is normal when account is already synced in MySQL
-          // Timeout or Network error is handled gracefully by falling back to local session state
           if (
             syncErr.response?.status !== 403 &&
             syncErr.response?.status !== 404 &&
@@ -121,14 +114,29 @@ export const SellerAuthProvider = ({ children }) => {
           }
         }
 
+        const backendRole = String(profile?.role || '').toUpperCase();
+        const backendStatus = String(
+          profile?.onboardingStatus || profile?.verificationStatus || profile?.status || ''
+        ).toUpperCase();
+        const isBackendSellerOrAdmin =
+          backendRole === 'SELLER' ||
+          backendRole === 'ROLE_SELLER' ||
+          backendRole === 'ADMIN' ||
+          backendRole === 'ROLE_ADMIN' ||
+          backendRole === 'SUPER_ADMIN';
+        const isBackendCustomer = backendRole === 'CUSTOMER' || backendRole === 'ROLE_CUSTOMER';
+        const isBackendApprovedStatus = ['VERIFIED', 'APPROVED', 'ACTIVE'].includes(backendStatus);
+
         // If backend responded, use profile; otherwise preserve authenticated seller ID for same UID
         const existingStoredId =
           !uidChanged && typeof localStorage !== 'undefined'
             ? localStorage.getItem('sellerId') || localStorage.getItem('hinchmart_seller_id')
             : null;
-        const authUserId = !uidChanged ? db.getAuth()?.user?.sellerId || db.getAuth()?.user?.id : null;
+        const authUserId = !uidChanged ? db.getAuth()?.user?.sellerId : null;
         const cleanSellerId = profile?.sellerId || existingStoredId || authUserId || null;
-        const cleanRole = profile?.role || (cleanSellerId ? 'SELLER' : 'CUSTOMER');
+        const storedRole =
+          !uidChanged && typeof localStorage !== 'undefined' ? localStorage.getItem('seller_role') : null;
+        const cleanRole = backendRole || storedRole || 'CUSTOMER';
 
         const existingStoredStatus =
           !uidChanged && typeof localStorage !== 'undefined'
@@ -136,49 +144,53 @@ export const SellerAuthProvider = ({ children }) => {
             : null;
         const isApprovedStored =
           !uidChanged && typeof localStorage !== 'undefined' && localStorage.getItem('seller_approved') === 'true';
-        const isPendingStored =
-          !uidChanged &&
-          typeof localStorage !== 'undefined' &&
-          (localStorage.getItem('seller_approved') === 'false' || existingStoredStatus === 'PENDING');
 
         let calculatedStatus = 'PENDING';
-        if (profile?.onboardingStatus) {
-          calculatedStatus = profile.onboardingStatus;
-        } else if (cleanRole === 'CUSTOMER' && !profile?.sellerId) {
-          calculatedStatus = 'PENDING';
+        if (isBackendSellerOrAdmin || isBackendApprovedStatus) {
+          calculatedStatus = isBackendApprovedStatus ? backendStatus : 'VERIFIED';
+        } else if (isBackendCustomer) {
+          // Backend RBAC still has ROLE_CUSTOMER — seller is pending approval even if sellerId is assigned
+          calculatedStatus = backendStatus && !['VERIFIED', 'APPROVED', 'ACTIVE'].includes(backendStatus)
+            ? backendStatus
+            : 'PENDING';
+        } else if (backendStatus) {
+          calculatedStatus = backendStatus;
         } else if (isApprovedStored) {
           calculatedStatus = 'VERIFIED';
-        } else if (isPendingStored) {
-          calculatedStatus = 'PENDING';
-        } else if (profile?.sellerId) {
-          calculatedStatus = 'VERIFIED';
+        } else if (existingStoredStatus) {
+          calculatedStatus = existingStoredStatus;
         }
 
         const resolvedProfile = {
-          userId: profile?.userId || profile?.id || 104,
+          userId: profile?.userId || profile?.id || null,
           role: cleanRole,
           sellerId: cleanSellerId,
           firebaseUid: firebaseUser.uid,
           email: firebaseUser.email,
           name: extraData.name || firebaseUser.displayName || profile?.name || 'Authorized Seller',
           onboardingStatus: calculatedStatus,
+          verified: isBackendSellerOrAdmin || isBackendApprovedStatus || (!isBackendCustomer && isApprovedStored),
         };
 
         setSellerProfile(resolvedProfile);
 
-        if (resolvedProfile.sellerId) {
-          localStorage.setItem('hinchmart_seller_id', String(resolvedProfile.sellerId));
-          localStorage.setItem('sellerId', String(resolvedProfile.sellerId));
-          localStorage.setItem('seller_role', resolvedProfile.role);
-          localStorage.setItem('seller_onboarding_status', resolvedProfile.onboardingStatus);
-          if (resolvedProfile.role === 'SELLER' && resolvedProfile.onboardingStatus === 'VERIFIED') {
-            markSellerApiAllowed();
+        if (typeof localStorage !== 'undefined') {
+          if (resolvedProfile.sellerId) {
+            localStorage.setItem('hinchmart_seller_id', String(resolvedProfile.sellerId));
+            localStorage.setItem('sellerId', String(resolvedProfile.sellerId));
+          } else {
+            localStorage.removeItem('hinchmart_seller_id');
+            localStorage.removeItem('sellerId');
           }
-        } else {
-          localStorage.removeItem('hinchmart_seller_id');
-          localStorage.removeItem('sellerId');
           localStorage.setItem('seller_role', resolvedProfile.role);
           localStorage.setItem('seller_onboarding_status', resolvedProfile.onboardingStatus);
+
+          if (isBackendSellerOrAdmin || isBackendApprovedStatus) {
+            localStorage.setItem('seller_approved', 'true');
+            markSellerApiAllowed();
+          } else if (isBackendCustomer) {
+            localStorage.setItem('seller_approved', 'false');
+          }
         }
 
         // Sync local mock DB state for offline support
@@ -341,9 +353,9 @@ export const SellerAuthProvider = ({ children }) => {
   };
 
   // Refreshes seller profile and onboarding status
-  const refreshProfile = async () => {
+  const refreshProfile = async (forceRefresh = true) => {
     if (auth.currentUser) {
-      return syncWithBackend(auth.currentUser);
+      return syncWithBackend(auth.currentUser, {}, forceRefresh);
     }
   };
 
@@ -354,7 +366,9 @@ export const SellerAuthProvider = ({ children }) => {
         sellerProfile,
         loading,
         error,
-        isSeller: sellerProfile?.role === 'SELLER',
+        isSeller: ['SELLER', 'ROLE_SELLER', 'ADMIN', 'ROLE_ADMIN', 'SUPER_ADMIN'].includes(
+          String(sellerProfile?.role || '').toUpperCase()
+        ),
         sellerId: sellerProfile?.sellerId,
         registerWithEmail,
         loginWithEmail,

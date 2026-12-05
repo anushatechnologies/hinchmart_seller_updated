@@ -51,8 +51,20 @@ export async function sendFirebasePhoneOtp(phoneNumber, appVerifier) {
       const confirmationResult = await signInWithPhoneNumber(auth, formattedPhone, appVerifier);
       return { success: true, confirmationResult, isLive: true };
     } catch (error) {
+      // Clear failed reCAPTCHA widget immediately so it does not later throw an uncaught reCAPTCHA Timeout promise
+      try {
+        if (typeof window !== 'undefined' && window.recaptchaVerifier) {
+          window.recaptchaVerifier.clear();
+          window.recaptchaVerifier = null;
+        }
+      } catch (_) {}
       console.warn('Firebase Phone Auth notice (using fallback):', error.message);
-      return { success: true, isLive: false, fallbackPhone: formattedPhone };
+      return {
+        success: true,
+        isLive: false,
+        fallbackPhone: formattedPhone,
+        errorCode: error?.code || null,
+      };
     }
   }
 

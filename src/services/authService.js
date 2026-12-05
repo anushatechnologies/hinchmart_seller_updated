@@ -4,7 +4,17 @@ import {
   createUserWithEmailAndPassword,
   signOut,
 } from '../firebase/firebaseConfig.js';
-import { apiClient, delay, USE_MOCK_API, hasValidLiveAuth, resolveLiveBackendToken } from './apiClient.js';
+import {
+  apiClient,
+  delay,
+  USE_MOCK_API,
+  hasValidLiveAuth,
+  resolveLiveBackendToken,
+  syncBackendSession,
+  clearStoredBackendTokens,
+  resetSellerApiPermissions,
+  markSellerApiAllowed,
+} from './apiClient.js';
 import { db } from '../mock/db.js';
 import { formatNameFromEmail } from '../utils/formatters.js';
 
@@ -50,7 +60,7 @@ export const authService = {
         fullName: sellerName,
         email: email || syncData?.email || '',
         phone: phone || syncData?.phone || (cleanPhone ? `+91 ${cleanPhone}` : '+91 98201 54321'),
-        role: syncData?.role || 'SELLER_ADMIN',
+        role: syncData?.role || 'CUSTOMER',
         companyName: companyName,
       },
       token: token || 'jwt_seller_' + Math.random().toString(36).substring(2),
@@ -99,12 +109,33 @@ export const authService = {
     let token = null;
     let firebaseAuthSuccess = false;
 
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('hinchmart_registration_in_progress');
+    }
+
     if (auth) {
       try {
         const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, password);
         firebaseUser = userCredential.user;
         token = await firebaseUser.getIdToken();
         firebaseAuthSuccess = true;
+
+        // Clear stale metadata from any previously signed-in seller account
+        if (typeof localStorage !== 'undefined') {
+          const prevUid = localStorage.getItem('hinchmart_seller_uid');
+          if (prevUid && prevUid !== firebaseUser.uid) {
+            clearStoredBackendTokens();
+            [
+              'hinchmart_seller_id',
+              'sellerId',
+              'seller_role',
+              'seller_onboarding_status',
+              'seller_approved',
+            ].forEach((k) => localStorage.removeItem(k));
+            resetSellerApiPermissions();
+          }
+          localStorage.setItem('hinchmart_seller_uid', firebaseUser.uid);
+        }
       } catch (fbErr) {
         // If Firebase explicitly detects a wrong password, reject with clear password message
         if (fbErr.code === 'auth/wrong-password') {
@@ -225,36 +256,87 @@ export const authService = {
       userDetails?.sellerId ||
       matchedSeller?.sellerId ||
       matchedSeller?.id ||
-      (cleanMobile ? `seller_${cleanMobile}` : (firebaseUser?.uid ? `seller_${firebaseUser.uid.substring(0, 10)}` : `seller_${Date.now()}`));
+      (USE_MOCK_API
+        ? (cleanMobile ? `seller_${cleanMobile}` : (firebaseUser?.uid ? `seller_${firebaseUser.uid.substring(0, 10)}` : `seller_${Date.now()}`))
+        : null);
 
-    const cleanSellerId = String(resolvedRawId).replace(/^seller_/, '');
-    const sellerId = cleanSellerId || (cleanMobile ? cleanMobile : `${Date.now()}`);
+    const cleanSellerId = resolvedRawId ? String(resolvedRawId).replace(/^seller_/, '') : null;
+    const sellerId = cleanSellerId || null;
+
+    const resolvedRole = String(
+      syncData?.role || userDetails?.role || (USE_MOCK_API ? matchedSeller?.role || 'SELLER' : 'CUSTOMER')
+    ).toUpperCase();
+    const backendStatus = String(
+      syncData?.onboardingStatus ||
+      syncData?.verificationStatus ||
+      syncData?.status ||
+      userDetails?.onboardingStatus ||
+      userDetails?.verificationStatus ||
+      userDetails?.status ||
+      ''
+    ).toUpperCase();
+    const isRoleSellerOrAdmin =
+      resolvedRole === 'SELLER' ||
+      resolvedRole === 'ROLE_SELLER' ||
+      resolvedRole === 'ADMIN' ||
+      resolvedRole === 'ROLE_ADMIN' ||
+      resolvedRole === 'SUPER_ADMIN';
+    const isRoleCustomer = resolvedRole === 'CUSTOMER' || resolvedRole === 'ROLE_CUSTOMER';
+    const isBackendApproved =
+      isRoleSellerOrAdmin ||
+      (!isRoleCustomer && ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(backendStatus)) ||
+      (USE_MOCK_API && ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(matchedSeller?.status || '').toUpperCase()));
+
+    const resolvedOnboardingStatus = isBackendApproved ? 'VERIFIED' : (backendStatus || 'PENDING');
+    const resolvedVerificationStatus = isBackendApproved ? 'VERIFIED' : 'PENDING';
+    const resolvedStatus = isBackendApproved ? 'ACTIVE' : 'PENDING';
 
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('hinchmart_seller_id', String(sellerId));
-      localStorage.setItem('sellerId', String(sellerId));
+      if (sellerId) {
+        localStorage.setItem('hinchmart_seller_id', String(sellerId));
+        localStorage.setItem('sellerId', String(sellerId));
+      } else {
+        localStorage.removeItem('hinchmart_seller_id');
+        localStorage.removeItem('sellerId');
+      }
+      localStorage.setItem('seller_role', resolvedRole);
+      localStorage.setItem('seller_onboarding_status', resolvedOnboardingStatus);
+      if (isBackendApproved) {
+        localStorage.setItem('seller_approved', 'true');
+        markSellerApiAllowed();
+      } else {
+        localStorage.setItem('seller_approved', 'false');
+      }
     }
 
     const authData = {
       isAuthenticated: true,
       user: {
-        id: sellerId,
+        id: sellerId || syncData?.userId || userDetails?.userId || firebaseUser?.uid || null,
         sellerId: sellerId,
         name: sellerName,
         fullName: sellerName,
         email: cleanEmail,
         phone: sellerPhone,
-        role: syncData?.role || userDetails?.role || matchedSeller?.role || 'SELLER_ADMIN',
+        role: resolvedRole,
         companyName: companyName,
+        verified: isBackendApproved,
+        verificationStatus: resolvedVerificationStatus,
+        onboardingStatus: resolvedOnboardingStatus,
+        status: resolvedStatus,
       },
-      token: token || db.getAuth()?.token || 'jwt_seller_' + Math.random().toString(36).substring(2),
+      token:
+        syncData?.accessToken ||
+        token ||
+        db.getAuth()?.token ||
+        'jwt_seller_' + Math.random().toString(36).substring(2),
     };
 
     db.setAuth(authData);
 
     const updatedSeller = {
       ...(matchedSeller || {}),
-      id: sellerId,
+      id: sellerId || matchedSeller?.id || null,
       sellerId: sellerId,
       name: sellerName,
       fullName: sellerName,
@@ -262,12 +344,18 @@ export const authService = {
       email: cleanEmail,
       phone: sellerPhone,
       mobile: cleanMobile,
+      role: resolvedRole,
+      verified: isBackendApproved,
+      verificationStatus: resolvedVerificationStatus,
+      onboardingStatus: resolvedOnboardingStatus,
+      status: resolvedStatus,
     };
     db.updateSeller(updatedSeller);
 
     return {
       success: true,
       user: authData.user,
+      seller: updatedSeller,
       sellerId: sellerId,
       token: authData.token,
       data: syncData || userDetails || updatedSeller,
@@ -297,6 +385,7 @@ export const authService = {
       db.clearAuth();
     }
     if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('hinchmart_seller_uid');
       localStorage.removeItem('hinchmart_seller_token');
       localStorage.removeItem('hinchmart_seller_id');
       localStorage.removeItem('accessToken');
@@ -312,10 +401,10 @@ export const authService = {
       localStorage.removeItem('seller_onboarding_status');
     }
     try {
-      const { resetSellerApiPermissions } = await import('./apiClient.js');
-      if (typeof resetSellerApiPermissions === 'function') resetSellerApiPermissions();
+      resetSellerApiPermissions();
     } catch (_) {}
     if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('hinchmart_registration_in_progress');
       sessionStorage.removeItem('hinchmart_onboarding_seller_id');
       sessionStorage.removeItem('otp_phone');
       sessionStorage.removeItem('mock_otp');
@@ -348,38 +437,24 @@ export const authService = {
   async syncUserWithBackend(name, phone) {
     try {
       const user = auth?.currentUser;
-      const fbToken = user ? await user.getIdToken() : null;
       const cleanPhone = phone ? (phone.startsWith('+91') ? phone : `+91${phone.replace(/\D/g, '')}`) : undefined;
       const userEmail = user?.email || db.getAuth()?.user?.email || '';
       const fallbackCleanName = formatNameFromEmail(userEmail);
-      
-      const payload = {
-        firebaseIdToken: fbToken || undefined,
-        role: 'SELLER',
+
+      const data = await syncBackendSession({
         email: userEmail || undefined,
         name: name || user?.displayName || fallbackCleanName,
         phone: cleanPhone || user?.phoneNumber || undefined,
-      };
-
-      const response = await apiClient.post('/api/auth/sync', payload, {
-        headers: fbToken ? { Authorization: `Bearer ${fbToken}` } : {},
       });
-      const data = response.data?.data || response.data;
       if (data) {
-        if (data.accessToken && typeof localStorage !== 'undefined') {
-          localStorage.setItem('hinchmart_seller_token', data.accessToken);
-          localStorage.setItem('accessToken', data.accessToken);
-          localStorage.setItem('sellerToken', data.accessToken);
-          localStorage.setItem('authToken', data.accessToken);
-          if (data.sellerId) {
-            localStorage.setItem('hinchmart_seller_id', String(data.sellerId));
-            localStorage.setItem('sellerId', String(data.sellerId));
-          }
-        }
         return data;
       }
     } catch (err) {
       console.warn('Backend /api/auth/sync notice:', err?.response?.data?.message || err.message);
+    }
+
+    if (!USE_MOCK_API) {
+      return null;
     }
 
     await delay(150);
@@ -407,13 +482,16 @@ export const authService = {
     try {
       const response = await apiClient.get('/api/auth/me');
       const data = response.data?.data || response.data;
-      if (data && (data.userId || data.sellerId || data.customerId)) {
-        const resolvedSellerId = data.sellerId || data.userId || 16;
-        if (typeof localStorage !== 'undefined') {
+      if (data && (data.userId || data.sellerId || data.customerId || data.email)) {
+        // Never treat customer/user primary key (e.g. userId=1) as sellerId
+        const resolvedSellerId = data.sellerId || null;
+        if (typeof localStorage !== 'undefined' && resolvedSellerId) {
           localStorage.setItem('sellerId', String(resolvedSellerId));
+          localStorage.setItem('hinchmart_seller_id', String(resolvedSellerId));
         }
+        const resolvedRole = String(data.role || 'CUSTOMER').toUpperCase();
         return {
-          userId: data.userId || data.customerId,
+          userId: data.userId || data.customerId || null,
           sellerId: resolvedSellerId,
           storeId: resolvedSellerId,
           firebaseUid: data.firebaseUid,
@@ -421,13 +499,20 @@ export const authService = {
           name: data.name,
           fullName: data.name,
           phone: data.phone,
-          role: data.role || 'SELLER',
-          claims: data.claims || { role: data.role },
+          role: resolvedRole,
+          onboardingStatus: data.onboardingStatus,
+          verificationStatus: data.verificationStatus,
+          status: data.status,
+          claims: data.claims || { role: resolvedRole },
           isProfileComplete: data.isProfileComplete ?? true,
         };
       }
     } catch (err) {
-      console.warn('Backend /api/auth/me notice (using fallback):', err?.response?.data?.message || err.message);
+      console.warn('Backend /api/auth/me notice:', err?.response?.data?.message || err.message);
+    }
+
+    if (!USE_MOCK_API) {
+      return null;
     }
 
     const storedSellerId = typeof localStorage !== 'undefined' ? localStorage.getItem('sellerId') : null;
@@ -500,17 +585,19 @@ export const authService = {
       if (auth?.currentUser && typeof auth.currentUser.getIdToken === 'function') {
         await auth.currentUser.getIdToken(true);
       }
-      const meData = await this.fetchCurrentUserDetails();
-      const isSeller = meData?.role === 'SELLER' || meData?.claims?.role === 'SELLER';
+      const syncData = await syncBackendSession({}, { forceRefresh: true });
+      const meData = syncData || (await this.fetchCurrentUserDetails());
+      const role = String(meData?.role || meData?.claims?.role || 'CUSTOMER').toUpperCase();
+      const isSeller = role === 'SELLER' || role === 'ROLE_SELLER' || role === 'ADMIN' || role === 'ROLE_ADMIN';
       return {
         isSeller,
-        role: meData?.role || 'SELLER',
-        sellerId: meData?.sellerId || 16,
+        role,
+        sellerId: meData?.sellerId || null,
         data: meData,
       };
     } catch (err) {
       console.warn('refreshSellerRole notice:', err.message);
-      return { isSeller: true, role: 'SELLER', sellerId: 16 };
+      return { isSeller: false, role: 'CUSTOMER', sellerId: null };
     }
   },
 };

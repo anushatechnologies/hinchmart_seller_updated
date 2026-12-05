@@ -18,11 +18,13 @@ export function ProtectedRoute({ children, requiredRole = 'SELLER' }) {
   }, []);
 
   const hasBackendToken = Boolean(getStoredBackendToken());
+  const hasKnownApprovalState =
+    typeof localStorage !== 'undefined' && localStorage.getItem('seller_approved') !== null;
 
-  // Only skip blocking loading screen if a valid live session/token (or mock session) already exists
+  // Only skip blocking loading screen if a valid live session with known approval status (or mock session) already exists
   const hasLocalSession = USE_MOCK_API
     ? Boolean(isAuthenticated || storeUser || (typeof localStorage !== 'undefined' && localStorage.getItem('sellerId')))
-    : hasBackendToken;
+    : Boolean(hasBackendToken && hasKnownApprovalState);
 
   if (loading && !timedOut && !hasLocalSession) {
     return (
@@ -42,27 +44,52 @@ export function ProtectedRoute({ children, requiredRole = 'SELLER' }) {
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
-  // 2. Ensure active seller ID is available
-  const activeSellerId = sellerProfile?.sellerId || storeUser?.sellerId || localStorage.getItem('sellerId') || db.getSeller()?.id;
-  if (activeSellerId && !localStorage.getItem('sellerId')) {
+  // 2. Ensure active seller ID is available (never inherit mock demo seller ID in live mode)
+  const activeSellerId =
+    sellerProfile?.sellerId ||
+    storeUser?.sellerId ||
+    (typeof localStorage !== 'undefined' ? localStorage.getItem('sellerId') : null) ||
+    (USE_MOCK_API ? db.getSeller()?.id : null);
+  if (activeSellerId && typeof localStorage !== 'undefined' && !localStorage.getItem('sellerId')) {
     localStorage.setItem('sellerId', String(activeSellerId));
   }
 
-  // 3. Admin Approval Check: Verify approval status
+  // 3. Strict Admin Approval & Role Check
+  const currentRole = String(
+    sellerProfile?.role ||
+    storeUser?.role ||
+    (typeof localStorage !== 'undefined' ? localStorage.getItem('seller_role') : '') ||
+    ''
+  ).toUpperCase();
+  const isExplicitCustomer = currentRole === 'CUSTOMER' || currentRole === 'ROLE_CUSTOMER';
+  const isSellerOrAdminRole =
+    currentRole === 'SELLER' ||
+    currentRole === 'ROLE_SELLER' ||
+    currentRole === 'ADMIN' ||
+    currentRole === 'ROLE_ADMIN' ||
+    currentRole === 'SUPER_ADMIN';
+
   const hasApprovedFlag = typeof localStorage !== 'undefined' && localStorage.getItem('seller_approved') === 'true';
+  const hasPendingFlag = typeof localStorage !== 'undefined' && localStorage.getItem('seller_approved') === 'false';
 
   const isApproved =
-    hasApprovedFlag ||
-    sellerProfile?.verified === true ||
-    storeUser?.verified === true ||
-    ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(sellerProfile?.verificationStatus || '').toUpperCase()) ||
-    ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(sellerProfile?.onboardingStatus || '').toUpperCase()) ||
-    ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(sellerProfile?.status || '').toUpperCase()) ||
-    ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(storeUser?.verificationStatus || '').toUpperCase()) ||
-    ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(storeUser?.onboardingStatus || '').toUpperCase()) ||
-    ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(storeUser?.status || '').toUpperCase()) ||
-    ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(db.getSeller()?.verificationStatus || '').toUpperCase()) ||
-    ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(db.getSeller()?.status || '').toUpperCase());
+    !isExplicitCustomer &&
+    !hasPendingFlag && (
+      isSellerOrAdminRole ||
+      hasApprovedFlag ||
+      sellerProfile?.verified === true ||
+      storeUser?.verified === true ||
+      ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(sellerProfile?.verificationStatus || '').toUpperCase()) ||
+      ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(sellerProfile?.onboardingStatus || '').toUpperCase()) ||
+      ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(sellerProfile?.status || '').toUpperCase()) ||
+      ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(storeUser?.verificationStatus || '').toUpperCase()) ||
+      ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(storeUser?.onboardingStatus || '').toUpperCase()) ||
+      ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(storeUser?.status || '').toUpperCase()) ||
+      (USE_MOCK_API && (
+        ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(db.getSeller()?.verificationStatus || '').toUpperCase()) ||
+        ['APPROVED', 'VERIFIED', 'ACTIVE'].includes(String(db.getSeller()?.status || '').toUpperCase())
+      ))
+    );
 
   if (!isApproved) {
     return <Navigate to="/pending-approval" replace />;

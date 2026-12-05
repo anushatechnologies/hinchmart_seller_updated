@@ -528,15 +528,26 @@ export const sellerOnboardingService = {
    */
   async getOnboardingSummary(sellerId) {
     const cleanNumericId = safeNumericSellerId(sellerId);
-    if (!USE_MOCK_API && hasValidLiveAuth()) {
+    const primaryUrl = `/api/seller/onboarding/${cleanNumericId}/summary`;
+    const fallbackUrl = `/api/sellers/onboarding/${cleanNumericId}/summary`;
+    if (!USE_MOCK_API && hasValidLiveAuth() && (canAccessSellerApi(primaryUrl) || canAccessSellerApi(fallbackUrl))) {
       try {
-        let response;
-        try {
-          response = await apiClient.get(`/api/seller/onboarding/${cleanNumericId}/summary`);
-        } catch (e) {
-          response = await apiClient.get(`/api/sellers/onboarding/${cleanNumericId}/summary`);
+        let response = null;
+        if (canAccessSellerApi(primaryUrl)) {
+          try {
+            response = await apiClient.get(primaryUrl);
+          } catch (e) {
+            if (e?.response?.status === 403) {
+              markSellerApiForbidden(primaryUrl);
+              markSellerApiForbidden(fallbackUrl);
+              throw e;
+            }
+          }
         }
-        const data = response.data?.data || response.data;
+        if (!response && canAccessSellerApi(fallbackUrl)) {
+          response = await apiClient.get(fallbackUrl);
+        }
+        const data = response?.data?.data || response?.data;
         if (data) {
           const obj = typeof data === 'object' ? data : { value: data };
           return {
@@ -548,7 +559,9 @@ export const sellerOnboardingService = {
           };
         }
       } catch (err) {
-        console.warn('Backend summary check notice:', err?.response?.data?.message || err.message);
+        if (err?.response?.status !== 403) {
+          console.warn('Backend summary check notice:', err?.response?.data?.message || err.message);
+        }
       }
     }
     await delay(100);
@@ -636,10 +649,12 @@ export const sellerOnboardingService = {
     const localSeller = db.getSeller() || {};
 
     if (!USE_MOCK_API && hasValidLiveAuth() && cleanId) {
-      for (const url of [
+      const summaryUrls = [
         `/api/seller/onboarding/${cleanId}/summary`,
         `/api/sellers/onboarding/${cleanId}/summary`,
-      ]) {
+      ];
+      for (const url of summaryUrls) {
+        if (!canAccessSellerApi(url)) continue;
         try {
           const response = await apiClient.get(url);
           const backendData = response.data?.data || response.data;
@@ -652,8 +667,11 @@ export const sellerOnboardingService = {
               companyName: backendData.companyName || localSeller.companyName,
             };
           }
-        } catch (_) {
-          // Try next route
+        } catch (profileErr) {
+          if (profileErr?.response?.status === 403) {
+            summaryUrls.forEach((u) => markSellerApiForbidden(u));
+            break;
+          }
         }
       }
     }
@@ -671,10 +689,12 @@ export const sellerOnboardingService = {
     let backendVaultMeta = null;
 
     if (!USE_MOCK_API && hasValidLiveAuth() && cleanId) {
-      for (const url of [
+      const vaultUrls = [
         `/api/seller/onboarding/${cleanId}/vault`,
         `/api/sellers/onboarding/${cleanId}/vault`,
-      ]) {
+      ];
+      for (const url of vaultUrls) {
+        if (!canAccessSellerApi(url)) continue;
         try {
           const response = await apiClient.get(url);
           const rawData = response.data?.data || response.data;
@@ -691,7 +711,10 @@ export const sellerOnboardingService = {
             break;
           }
         } catch (vaultErr) {
-          if (vaultErr?.response?.status === 403) break;
+          if (vaultErr?.response?.status === 403) {
+            vaultUrls.forEach((u) => markSellerApiForbidden(u));
+            break;
+          }
         }
       }
     }

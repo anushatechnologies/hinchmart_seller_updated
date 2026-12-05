@@ -120,12 +120,22 @@ export function getStoredBackendToken() {
   return null;
 }
 
+function normalizeSyncPhone(phone) {
+  if (!phone) return undefined;
+  const digits = String(phone).replace(/\D/g, '');
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 12 && digits.startsWith('91')) return `+${digits}`;
+  if (String(phone).trim().startsWith('+') && digits.length >= 10) return `+${digits}`;
+  return undefined;
+}
+
 /**
  * Exchanges a Firebase ID token for a Spring Boot HS512 JWT accessToken via POST /api/auth/sync.
+ * If MySQL rejects a phone number with 409 Conflict, retries once without phone so token exchange succeeds.
  */
 async function exchangeFirebaseTokenForBackendToken(firebaseToken, profile = {}) {
   try {
-    const email = profile.email || auth?.currentUser?.email || db.getAuth()?.user?.email || '';
+    const email = profile.email || auth?.currentUser?.email || '';
     const cleanEmail = email ? String(email).trim().toLowerCase() : '';
     const isCleanEmailRajesh = cleanEmail.includes('rajesh');
 
@@ -134,56 +144,71 @@ async function exchangeFirebaseTokenForBackendToken(firebaseToken, profile = {})
       resolvedName = cleanEmail ? formatNameFromEmail(cleanEmail) : 'Seller Admin';
     }
 
-    const res = await axios.post(
-      `${API_BASE_URL}/api/auth/sync`,
-      {
-        firebaseIdToken: firebaseToken,
-        role: 'SELLER',
-        email: cleanEmail || undefined,
-        name: resolvedName,
-        phone: profile.phone || auth?.currentUser?.phoneNumber || db.getAuth()?.user?.phone || undefined,
+    const basePayload = {
+      firebaseIdToken: firebaseToken,
+      role: 'SELLER',
+      email: cleanEmail || undefined,
+      name: resolvedName,
+    };
+    const normalizedPhone = normalizeSyncPhone(profile.phone || auth?.currentUser?.phoneNumber);
+    const payload = normalizedPhone ? { ...basePayload, phone: normalizedPhone } : basePayload;
+    const requestConfig = {
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${firebaseToken}`,
       },
-      {
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${firebaseToken}`,
-        },
-        timeout: 15000,
+      timeout: 15000,
+    };
+
+    let res;
+    try {
+      res = await axios.post(`${API_BASE_URL}/api/auth/sync`, payload, requestConfig);
+    } catch (syncErr) {
+      if (syncErr?.response?.status === 409 && payload.phone) {
+        // Retry once without phone when the phone already belongs to an existing user record
+        res = await axios.post(`${API_BASE_URL}/api/auth/sync`, basePayload, requestConfig);
+      } else {
+        throw syncErr;
       }
-    );
+    }
 
     const data = res.data?.data || res.data;
-    const accessToken = data?.accessToken || data?.token;
-    if (accessToken && typeof localStorage !== 'undefined') {
+    const accessToken = data?.accessToken || data?.token || null;
+    if (typeof localStorage !== 'undefined') {
       if (auth?.currentUser?.uid) {
         localStorage.setItem('hinchmart_seller_uid', auth.currentUser.uid);
       }
-      localStorage.setItem('hinchmart_seller_token', accessToken);
-      localStorage.setItem('accessToken', accessToken);
-      localStorage.setItem('sellerToken', accessToken);
-      localStorage.setItem('authToken', accessToken);
+      if (accessToken) {
+        localStorage.setItem('hinchmart_seller_token', accessToken);
+        localStorage.setItem('accessToken', accessToken);
+        localStorage.setItem('sellerToken', accessToken);
+        localStorage.setItem('authToken', accessToken);
+      }
       if (data?.sellerId) {
         localStorage.setItem('hinchmart_seller_id', String(data.sellerId));
         localStorage.setItem('sellerId', String(data.sellerId));
       }
+      if (data?.role) {
+        localStorage.setItem('seller_role', String(data.role).toUpperCase());
+      }
     }
-    return accessToken || null;
+    return { accessToken, data: data || null };
   } catch (err) {
-    console.warn('Backend /api/auth/sync exchange failed:', err?.response?.data?.message || err.message);
-    return null;
+    if (err?.response?.status !== 409) {
+      console.warn('Backend /api/auth/sync exchange failed:', err?.response?.data?.message || err.message);
+    }
+    return { accessToken: null, data: null };
   }
 }
 
 /**
- * Guarantees a valid, signed Spring Boot backend JWT token for API requests.
+ * Deduplicated backend session sync via POST /api/auth/sync.
+ * Returns backend profile data (including accessToken, role, sellerId, onboardingStatus) or null.
  */
-export async function resolveLiveBackendToken(forceRefresh = false) {
+export async function syncBackendSession(profile = {}, { forceRefresh = false } = {}) {
   if (USE_MOCK_API) return null;
 
-  if (!forceRefresh) {
-    const cached = getStoredBackendToken();
-    if (cached) return cached;
-  } else {
+  if (forceRefresh) {
     clearStoredBackendTokens();
   }
 
@@ -214,16 +239,23 @@ export async function resolveLiveBackendToken(forceRefresh = false) {
       }
 
       if (fbToken) {
-        const backendToken = await exchangeFirebaseTokenForBackendToken(fbToken, {
-          email: user?.email,
-          name: user?.displayName,
-          phone: user?.phoneNumber,
+        const result = await exchangeFirebaseTokenForBackendToken(fbToken, {
+          email: profile.email || user?.email,
+          name: profile.name || user?.displayName,
+          phone: profile.phone || user?.phoneNumber,
         });
-        if (backendToken) return backendToken;
-        return null;
+        if (result?.data) {
+          return {
+            ...result.data,
+            accessToken: result.accessToken || result.data.accessToken || result.data.token || null,
+          };
+        }
+        if (result?.accessToken) {
+          return { accessToken: result.accessToken };
+        }
       }
 
-      return forceRefresh ? null : getStoredBackendToken();
+      return null;
     } finally {
       activeSyncPromise = null;
       activeForceSync = false;
@@ -231,6 +263,24 @@ export async function resolveLiveBackendToken(forceRefresh = false) {
   })();
 
   return activeSyncPromise;
+}
+
+/**
+ * Guarantees a valid, signed Spring Boot backend JWT token for API requests.
+ */
+export async function resolveLiveBackendToken(forceRefresh = false) {
+  if (USE_MOCK_API) return null;
+
+  if (!forceRefresh) {
+    const cached = getStoredBackendToken();
+    if (cached) return cached;
+  } else {
+    clearStoredBackendTokens();
+  }
+
+  const session = await syncBackendSession({}, { forceRefresh });
+  if (session?.accessToken) return session.accessToken;
+  return forceRefresh ? null : getStoredBackendToken();
 }
 
 /**
@@ -408,6 +458,7 @@ apiClient.interceptors.response.use(
         try {
           const refreshedToken = await resolveLiveBackendToken(true);
           if (refreshedToken) {
+            originalRequest._tokenRefreshed = true;
             if (typeof originalRequest.headers?.set === 'function') {
               originalRequest.headers.set('Authorization', `Bearer ${refreshedToken}`);
             } else if (originalRequest.headers) {
@@ -418,6 +469,17 @@ apiClient.interceptors.response.use(
         } catch (refreshErr) {
           // Fall through
         }
+      }
+
+      // If a brand-new token was just obtained via /api/auth/sync and THIS single endpoint
+      // still returned 401, do not wipe the valid session or falsely log the seller out.
+      if (originalRequest._tokenRefreshed) {
+        if (isPublicCatalogGet(originalRequest) && !originalRequest._skipAuth) {
+          originalRequest._skipAuth = true;
+          stripAuthHeader(originalRequest.headers);
+          return apiClient(originalRequest);
+        }
+        return Promise.reject(error);
       }
 
       const publicRetry = handleUnauthenticatedFallback(originalRequest, reqUrl);

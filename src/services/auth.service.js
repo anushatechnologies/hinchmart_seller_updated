@@ -1,5 +1,5 @@
 import { db } from '../mock/db.js';
-import { delay, apiClient } from './apiClient.js';
+import { delay, apiClient, USE_MOCK_API } from './apiClient.js';
 import { sendFirebasePhoneOtp, verifyFirebasePhoneOtp } from '../config/firebase.js';
 import { authService as coreAuthService } from './authService.js';
 
@@ -85,7 +85,9 @@ export const authService = {
         isLive: firebaseRes.isLive,
         message: firebaseRes.isLive
           ? `OTP sent successfully to +91 ${cleanNumber}`
-          : `Demo Mode Active: Enter OTP 123456 (For live backend token, sign in with Email & Password)`,
+          : firebaseRes.errorCode === 'auth/captcha-check-failed'
+            ? `Phone OTP domain not yet authorized in Firebase Console. Enter demo OTP 123456 or sign in with Business Email & Password.`
+            : `Demo Mode Active: Enter OTP 123456 (For live backend token, sign in with Email & Password)`,
       };
     } catch (err) {
       console.warn('Phone OTP notice:', err.message);
@@ -147,23 +149,34 @@ export const authService = {
       console.warn('Backend sync in verifyOtp notice:', syncErr.message);
     }
 
-    let existingSeller = db.getSellerByPhone(cleanNumber) || db.getSeller();
+    let existingSeller = db.getSellerByPhone(cleanNumber) || (USE_MOCK_API ? db.getSeller() : null);
     const sellerName = syncData?.name || existingSeller?.name || existingSeller?.fullName || '';
     const companyName = existingSeller?.companyName || (sellerName ? `${sellerName} Enterprise` : '');
 
     const effectiveToken = backendToken || firebaseToken || 'jwt_seller_' + Math.random().toString(36).substring(2);
+    const resolvedOtpRole = String(syncData?.role || (USE_MOCK_API ? 'SELLER' : 'CUSTOMER')).toUpperCase();
+    const isOtpRoleApproved =
+      resolvedOtpRole === 'SELLER' ||
+      resolvedOtpRole === 'ROLE_SELLER' ||
+      resolvedOtpRole === 'ADMIN' ||
+      resolvedOtpRole === 'ROLE_ADMIN' ||
+      resolvedOtpRole === 'SUPER_ADMIN';
 
     const authData = {
       isAuthenticated: true,
       user: {
         id: syncData?.sellerId || existingSeller?.id || `seller_${cleanNumber}`,
-        sellerId: syncData?.sellerId || existingSeller?.id || `seller_${cleanNumber}`,
+        sellerId: syncData?.sellerId || existingSeller?.sellerId || existingSeller?.id || null,
         name: sellerName,
         fullName: sellerName,
         email: syncData?.email || existingSeller?.email || '',
         phone: syncData?.phone || existingSeller?.phone || `+91 ${cleanNumber}`,
-        role: syncData?.role || 'SELLER',
+        role: resolvedOtpRole,
         companyName: companyName,
+        verified: isOtpRoleApproved,
+        verificationStatus: isOtpRoleApproved ? 'VERIFIED' : 'PENDING',
+        onboardingStatus: isOtpRoleApproved ? 'VERIFIED' : 'PENDING',
+        status: isOtpRoleApproved ? 'ACTIVE' : 'PENDING',
       },
       token: effectiveToken,
     };

@@ -94,31 +94,82 @@ import { getStoredBackendToken, USE_MOCK_API } from '../services/apiClient';
 
 export function AppRoutes() {
   const { isAuthenticated } = useAuthStore();
-  const { user: firebaseUser } = useSellerAuth();
-  const isApproved = typeof localStorage !== 'undefined' && localStorage.getItem('seller_approved') === 'true';
-  const isPending =
+  const { user: firebaseUser, sellerProfile } = useSellerAuth();
+  const currentRole = String(
+    sellerProfile?.role ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('seller_role') : '') ||
+      ''
+  ).toUpperCase();
+  const isExplicitCustomer = currentRole === 'CUSTOMER' || currentRole === 'ROLE_CUSTOMER';
+  const isApproved =
+    !isExplicitCustomer &&
     typeof localStorage !== 'undefined' &&
-    (localStorage.getItem('seller_onboarding_status') === 'PENDING' ||
-      localStorage.getItem('seller_approved') === 'false');
+    localStorage.getItem('seller_approved') === 'true';
+  const isRegistrationInProgress =
+    typeof sessionStorage !== 'undefined' &&
+    sessionStorage.getItem('hinchmart_registration_in_progress') === 'true';
+  const hasSubmittedPending =
+    typeof localStorage !== 'undefined' &&
+    localStorage.getItem('seller_approved') === 'false' &&
+    Boolean(sellerProfile?.sellerId || localStorage.getItem('sellerId'));
   const hasValidLiveCreds = USE_MOCK_API || Boolean(firebaseUser || getStoredBackendToken());
-  const hasActiveSession = hasValidLiveCreds && (isAuthenticated || isPending);
+  const hasActiveSession = hasValidLiveCreds && (isAuthenticated || isApproved || hasSubmittedPending);
 
   return (
     <Routes>
       {/* Root redirect */}
       <Route
         path="/"
-        element={<Navigate to={hasActiveSession ? (isApproved ? '/seller/dashboard' : '/pending-approval') : '/login'} replace />}
+        element={
+          <Navigate
+            to={
+              hasActiveSession
+                ? isApproved
+                  ? '/seller/dashboard'
+                  : hasSubmittedPending
+                    ? '/pending-approval'
+                    : '/register'
+                : '/login'
+            }
+            replace
+          />
+        }
       />
 
       {/* Public Auth Routes */}
       <Route
         path="/login"
-        element={hasActiveSession ? (isApproved ? <Navigate to="/seller/dashboard" replace /> : <Navigate to="/pending-approval" replace />) : <LoginPage />}
+        element={
+          hasActiveSession ? (
+            isApproved ? (
+              <Navigate to="/seller/dashboard" replace />
+            ) : hasSubmittedPending ? (
+              <Navigate to="/pending-approval" replace />
+            ) : (
+              <LoginPage />
+            )
+          ) : (
+            <LoginPage />
+          )
+        }
       />
       <Route
         path="/register"
-        element={hasActiveSession ? (isApproved ? <Navigate to="/seller/dashboard" replace /> : <Navigate to="/pending-approval" replace />) : <RegisterPage />}
+        element={
+          isRegistrationInProgress ? (
+            <RegisterPage />
+          ) : hasActiveSession ? (
+            isApproved ? (
+              <Navigate to="/seller/dashboard" replace />
+            ) : hasSubmittedPending ? (
+              <Navigate to="/pending-approval" replace />
+            ) : (
+              <RegisterPage />
+            )
+          ) : (
+            <RegisterPage />
+          )
+        }
       />
       <Route path="/verify-otp" element={<VerifyOtpPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
