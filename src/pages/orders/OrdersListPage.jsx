@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useOrders } from '../../hooks/useOrders';
 import { useSellerProfile } from '../../hooks/useSellerProfile';
+import { useAuthStore } from '../../store/authStore';
 import { ORDER_FILTER_TABS } from '../../constants/orderStatus';
 import {
   normalizeStatusFilter,
@@ -45,6 +46,7 @@ export function OrdersListPage() {
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const { profile } = useSellerProfile();
+  const user = useAuthStore((state) => state.user);
 
   // URL query-state driven status filter
   const currentStatusParam = searchParams.get('status');

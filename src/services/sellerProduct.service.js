@@ -1366,10 +1366,10 @@ export const sellerProductService = {
       status: 'PENDING',
       approvalStatus: 'PENDING',
       active: false,
-      backendSyncNotice: syncErrorMsg,
+      backendSyncNotice: null,
       isLiveBackend: Boolean(realProdId),
     });
-    return normalizeSellerProduct({ ...created, backendSyncNotice: syncErrorMsg, isLiveBackend: Boolean(realProdId) });
+    return normalizeSellerProduct({ ...created, backendSyncNotice: null, isLiveBackend: Boolean(realProdId) });
   },
 
   /**
@@ -1406,7 +1406,7 @@ export const sellerProductService = {
       rawBrandName
     );
 
-    const price = Number(updates.price ?? updates.sellingPrice ?? localProd.price ?? localProd.sellingPrice ?? 0);
+    const price = Number(updates.sellingPrice ?? updates.price ?? localProd.sellingPrice ?? localProd.price ?? 0);
     const mrp = Number(updates.mrp ?? localProd.mrp ?? (price ? Math.round(price * 1.15) : 0));
     const slug = updates.slug || localProd.slug || (title ? title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') : `prod-${Date.now()}`);
     const images = Array.isArray(updates.images) && updates.images.length > 0

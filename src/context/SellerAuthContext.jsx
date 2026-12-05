@@ -9,8 +9,35 @@ import {
   sendPasswordResetEmail,
   onIdTokenChanged,
 } from '../config/firebase.js';
-import apiClient, { resetSellerApiPermissions, markSellerApiAllowed } from '../api/apiClient.js';
+import apiClient, {
+  resetSellerApiPermissions,
+  markSellerApiAllowed,
+  clearStoredBackendTokens,
+  getStoredBackendToken,
+  USE_MOCK_API,
+} from '../api/apiClient.js';
 import { db } from '../mock/db.js';
+import { useAuthStore } from '../store/authStore.js';
+import { useUIStore } from '../store/uiStore.js';
+
+const SESSION_METADATA_KEYS = [
+  'hinchmart_seller_uid',
+  'hinchmart_seller_id',
+  'sellerId',
+  'seller_role',
+  'seller_onboarding_status',
+  'seller_approved',
+];
+
+function clearLocalSellerSession() {
+  clearStoredBackendTokens();
+  if (typeof localStorage !== 'undefined') {
+    SESSION_METADATA_KEYS.forEach((k) => localStorage.removeItem(k));
+  }
+  resetSellerApiPermissions();
+  db.logout();
+  useAuthStore.setState({ isAuthenticated: false, user: null, token: null });
+}
 
 const SellerAuthContext = createContext(null);
 
@@ -207,21 +234,57 @@ export const SellerAuthProvider = ({ children }) => {
         lastUidRef.current = null;
         setUser(null);
         setSellerProfile(null);
-        // Only clear storage if not authenticated via local database/store session
+        // Only preserve local-only session in mock mode or if a valid unexpired backend JWT exists
         const localAuth = db.getAuth();
-        if (!localAuth?.isAuthenticated) {
-          localStorage.removeItem('sellerId');
-          localStorage.removeItem('seller_role');
-          localStorage.removeItem('seller_onboarding_status');
-          localStorage.removeItem('seller_approved');
+        const hasValidToken = Boolean(getStoredBackendToken());
+        if (!localAuth?.isAuthenticated || (!USE_MOCK_API && !hasValidToken)) {
+          clearLocalSellerSession();
+        } else {
+          resetSellerApiPermissions();
         }
-        resetSellerApiPermissions();
       }
 
       isInitialAuthRef.current = false;
       setLoading(false);
     });
     return () => unsubscribe();
+  }, []);
+
+  // Handle unrecoverable 401 session expiration cleanly instead of looping 401s
+  useEffect(() => {
+    if (typeof window === 'undefined' || USE_MOCK_API) return;
+    let handling = false;
+
+    const handleAuthExpired = async () => {
+      if (handling) return;
+      handling = true;
+      try {
+        if (typeof auth?.authStateReady === 'function') {
+          await auth.authStateReady();
+        }
+        if (getStoredBackendToken()) {
+          return;
+        }
+        clearLocalSellerSession();
+        setUser(null);
+        setSellerProfile(null);
+        if (auth?.currentUser) {
+          await signOut(auth).catch(() => {});
+        }
+        useUIStore.getState().addToast({
+          title: 'Session Expired',
+          message: 'Your login session expired. Please sign in again to continue.',
+          type: 'warning',
+        });
+      } finally {
+        setTimeout(() => {
+          handling = false;
+        }, 3000);
+      }
+    };
+
+    window.addEventListener('hinchmart:auth-expired', handleAuthExpired);
+    return () => window.removeEventListener('hinchmart:auth-expired', handleAuthExpired);
   }, []);
 
   // Email & Password Registration
@@ -272,23 +335,9 @@ export const SellerAuthProvider = ({ children }) => {
   // Logout
   const logout = async () => {
     await signOut(auth);
-    [
-      'hinchmart_seller_uid',
-      'hinchmart_seller_token',
-      'accessToken',
-      'sellerToken',
-      'authToken',
-      'token',
-      'hinchmart_seller_id',
-      'sellerId',
-      'seller_role',
-      'seller_onboarding_status',
-      'seller_approved',
-    ].forEach((k) => localStorage.removeItem(k));
-    resetSellerApiPermissions();
+    clearLocalSellerSession();
     setUser(null);
     setSellerProfile(null);
-    db.logout();
   };
 
   // Refreshes seller profile and onboarding status

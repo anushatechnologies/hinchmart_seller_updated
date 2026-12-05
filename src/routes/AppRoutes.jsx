@@ -89,15 +89,19 @@ import { SupportTicketsPage } from '../pages/support/SupportTicketsPage';
 import { TicketDetailPage } from '../pages/support/TicketDetailPage';
 
 import { useAuthStore } from '../store/authStore';
+import { useSellerAuth } from '../context/SellerAuthContext';
+import { getStoredBackendToken, USE_MOCK_API } from '../services/apiClient';
 
 export function AppRoutes() {
   const { isAuthenticated } = useAuthStore();
+  const { user: firebaseUser } = useSellerAuth();
   const isApproved = typeof localStorage !== 'undefined' && localStorage.getItem('seller_approved') === 'true';
   const isPending =
     typeof localStorage !== 'undefined' &&
     (localStorage.getItem('seller_onboarding_status') === 'PENDING' ||
       localStorage.getItem('seller_approved') === 'false');
-  const hasActiveSession = isAuthenticated || isPending;
+  const hasValidLiveCreds = USE_MOCK_API || Boolean(firebaseUser || getStoredBackendToken());
+  const hasActiveSession = hasValidLiveCreds && (isAuthenticated || isPending);
 
   return (
     <Routes>

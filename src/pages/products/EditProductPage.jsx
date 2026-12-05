@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   Package,
@@ -29,14 +29,19 @@ export function EditProductPage() {
   const { id } = useParams();
   const navigate = useNavigate();
 
-  const { product, isLoading, updateProduct, isUpdating } = useProduct(id);
+  const { product, isLoading, isError, updateProduct, isUpdating } = useProduct(id);
   const { categories = [] } = useCategories();
   // Warehouse inventory is optional - only stock is required
 
   const [formData, setFormData] = useState(null);
+  const [saveError, setSaveError] = useState('');
+  const initializedProductKeyRef = useRef(null);
+  const descEditedRef = useRef({ short: false, full: false });
 
   useEffect(() => {
-    if (product) {
+    if (product && initializedProductKeyRef.current !== String(id)) {
+      initializedProductKeyRef.current = String(id);
+      descEditedRef.current = { short: false, full: false };
       let initialSpecs = product.specifications || product.specs || {};
       if (typeof initialSpecs === 'string') {
         try {
@@ -45,6 +50,11 @@ export function EditProductPage() {
           initialSpecs = {};
         }
       }
+      const matchedUnit =
+        UNITS.find((u) => u.value.toLowerCase() === String(product.unit || '').toLowerCase())?.value ||
+        product.unit ||
+        'Piece';
+
       setFormData({
         ...product,
         name: product.name || product.title || '',
@@ -56,11 +66,14 @@ export function EditProductPage() {
         description: product.description || '',
         mrp: product.mrp !== undefined ? product.mrp : (product.price || 0),
         sellingPrice: product.sellingPrice !== undefined ? product.sellingPrice : (product.price || 0),
-        unit: product.unit || 'Piece',
+        price: product.sellingPrice !== undefined ? product.sellingPrice : (product.price || 0),
+        unit: matchedUnit,
         category: product.categoryId || product.category || '',
-        categoryId: product.categoryId || product.category || '',
+        categoryId: product.categoryId || '',
+        categoryName: product.categoryName || product.category || '',
         subcategory: product.subcategoryId || product.subcategory || '',
-        subcategoryId: product.subcategoryId || product.subcategory || '',
+        subcategoryId: product.subcategoryId || '',
+        subcategoryName: product.subcategoryName || product.subcategory || '',
         brand: product.brandName || product.brand || '',
         brandName: product.brandName || product.brand || '',
         brandId: product.brandId || '',
@@ -73,7 +86,7 @@ export function EditProductPage() {
         images: Array.isArray(product.images) && product.images.length > 0 ? product.images : (product.imageUrl ? [product.imageUrl] : []),
       });
     }
-  }, [product]);
+  }, [product, id]);
 
   const categoryId = formData?.categoryId || formData?.category;
   const subcategoryId = formData?.subcategoryId || formData?.subcategory;
@@ -81,7 +94,75 @@ export function EditProductPage() {
   const { subcategories = [] } = useSubcategories(categoryId);
   const { brands = [] } = useBrands(subcategoryId, { categoryId });
 
-  if (isLoading || !formData) {
+  // Backfill numeric categoryId / subcategoryId / brandId when taxonomy lists load
+  useEffect(() => {
+    if (!formData) return;
+    let patch = null;
+    if (!formData.categoryId && formData.categoryName && categories.length > 0) {
+      const catMatch = categories.find(
+        (c) =>
+          String(c.id || c.categoryId) === String(formData.category) ||
+          (c.name || '').toLowerCase() === String(formData.categoryName).toLowerCase()
+      );
+      if (catMatch) {
+        patch = { ...(patch || {}), categoryId: catMatch.id || catMatch.categoryId, category: catMatch.id || catMatch.categoryId };
+      }
+    }
+    if (!formData.subcategoryId && (formData.subcategoryName || formData.subcategory) && subcategories.length > 0) {
+      const targetSub = String(formData.subcategoryName || formData.subcategory).toLowerCase();
+      const subMatch = subcategories.find(
+        (s) =>
+          String(s.id || s.subcategoryId) === String(formData.subcategory) ||
+          (s.name || '').toLowerCase() === targetSub
+      );
+      if (subMatch) {
+        patch = {
+          ...(patch || {}),
+          subcategoryId: subMatch.id || subMatch.subcategoryId,
+          subcategory: subMatch.id || subMatch.subcategoryId,
+          subcategoryName: subMatch.name || formData.subcategoryName,
+        };
+      }
+    }
+    if (!formData.brandId && (formData.brandName || formData.brand) && brands.length > 0) {
+      const targetBrand = String(formData.brandName || formData.brand).toLowerCase();
+      const brandMatch = brands.find((b) => (b.name || b.brandName || '').toLowerCase() === targetBrand);
+      if (brandMatch) {
+        patch = { ...(patch || {}), brandId: brandMatch.id || brandMatch.brandId };
+      }
+    }
+    if (patch) {
+      setFormData((prev) => (prev ? { ...prev, ...patch } : prev));
+    }
+  }, [categories, subcategories, brands, formData]);
+
+  if (isLoading) {
+    return (
+      <div className="space-y-4 w-full py-8">
+        <Skeleton className="h-10 w-64" />
+        <Skeleton className="h-96 w-full" />
+      </div>
+    );
+  }
+
+  if (!formData && (isError || !product)) {
+    return (
+      <div className="space-y-4 max-w-xl mx-auto py-12 text-center bg-white rounded-2xl border border-slate-200 p-8">
+        <Package className="w-10 h-10 text-slate-300 mx-auto" />
+        <h2 className="text-lg font-bold text-slate-900">Unable to Load Product</h2>
+        <p className="text-xs text-slate-500">
+          Product <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">{id}</code> could not be loaded. Please check your connection or return to your products list.
+        </p>
+        <div className="pt-2">
+          <Button variant="primary" size="sm" onClick={() => navigate('/seller/products')} leftIcon={ArrowLeft}>
+            Back to Products
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!formData) {
     return (
       <div className="space-y-4 w-full py-8">
         <Skeleton className="h-10 w-64" />
@@ -91,16 +172,29 @@ export function EditProductPage() {
   }
 
   const handleFieldChange = (field, value) => {
-    setFormData((prev) => ({ ...prev, [field]: value }));
+    setFormData((prev) => {
+      const next = { ...prev, [field]: value };
+      if (field === 'sellingPrice') {
+        next.price = value;
+      } else if (field === 'price') {
+        next.sellingPrice = value;
+      }
+      return next;
+    });
   };
 
   const handleCategoryChange = (newCat) => {
+    const selectedCat = categories.find(
+      (c) => String(c.id || c.categoryId) === String(newCat)
+    );
     setFormData((prev) => ({
       ...prev,
       category: newCat,
       categoryId: newCat,
+      categoryName: selectedCat?.name || '',
       subcategory: '',
       subcategoryId: '',
+      subcategoryName: '',
       brand: '',
       brandId: '',
       brandName: '',
@@ -108,10 +202,15 @@ export function EditProductPage() {
   };
 
   const handleSubcategoryChange = (newSub) => {
+    const selectedSub = subcategories.find(
+      (s) => String(s.id || s.subcategoryId || s.name) === String(newSub)
+    );
+    const resolvedSubId = selectedSub?.id || selectedSub?.subcategoryId || newSub;
     setFormData((prev) => ({
       ...prev,
-      subcategory: newSub,
-      subcategoryId: newSub,
+      subcategory: resolvedSubId,
+      subcategoryId: resolvedSubId,
+      subcategoryName: selectedSub?.name || newSub,
       brand: '',
       brandId: '',
       brandName: '',
@@ -148,11 +247,41 @@ export function EditProductPage() {
 
   const handleSave = async (e) => {
     e?.preventDefault?.();
+    setSaveError('');
+    const resolvedTitle = String(formData.name || formData.title || '').trim();
+    if (!resolvedTitle) {
+      setSaveError('Product title is required.');
+      return;
+    }
+
+    const numericSellingPrice = Number(formData.sellingPrice);
+    const numericMrp = formData.mrp !== '' && formData.mrp !== undefined ? Number(formData.mrp) : numericSellingPrice;
+    if (isNaN(numericSellingPrice) || numericSellingPrice <= 0) {
+      setSaveError('Base B2B Selling Price must be greater than 0.');
+      return;
+    }
+
+    const resolvedDescription = descEditedRef.current.full
+      ? formData.fullDescription
+      : descEditedRef.current.short
+      ? formData.shortDescription
+      : formData.fullDescription || formData.shortDescription || formData.description || '';
+
     try {
       const updates = {
         ...formData,
-        name: formData.name || formData.title || 'Product',
-        title: formData.title || formData.name || 'Product',
+        name: resolvedTitle,
+        title: resolvedTitle,
+        price: numericSellingPrice,
+        sellingPrice: numericSellingPrice,
+        mrp: isNaN(numericMrp) ? numericSellingPrice : numericMrp,
+        wholesalePrice: formData.wholesalePrice !== '' && formData.wholesalePrice !== undefined ? Number(formData.wholesalePrice) : undefined,
+        dealerPrice: formData.dealerPrice !== '' && formData.dealerPrice !== undefined ? Number(formData.dealerPrice) : undefined,
+        moq: Math.max(1, Number(formData.moq) || 1),
+        stock: Math.max(0, Number(formData.stock ?? formData.stockQty ?? 0) || 0),
+        stockQty: Math.max(0, Number(formData.stockQty ?? formData.stock ?? 0) || 0),
+        description: resolvedDescription,
+        fullDescription: resolvedDescription,
         // When seller re-submits a rejected product, it resets to PENDING for Admin review!
         status: isRejected ? 'PENDING' : (formData.status || product?.status || 'PENDING'),
         approvalStatus: isRejected ? 'PENDING' : (formData.approvalStatus || product?.approvalStatus || 'PENDING'),
@@ -166,6 +295,7 @@ export function EditProductPage() {
       await updateProduct(updates);
       navigate(`/seller/products/${id}`);
     } catch (err) {
+      setSaveError(err?.message || 'Failed to update product in database.');
       console.warn('Product save notice:', err);
     }
   };
@@ -235,6 +365,13 @@ export function EditProductPage() {
         </div>
       )}
 
+      {saveError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span>{saveError}</span>
+        </div>
+      )}
+
       <form noValidate onSubmit={handleSave} className="space-y-6">
         {/* Section 1: Basic Info */}
         <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-xs space-y-4">
@@ -282,19 +419,34 @@ export function EditProductPage() {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <Select
               label="Category"
-              options={categories.map((c) => ({ value: c.id || c.categoryId, label: c.name }))}
-              value={formData.category || formData.categoryId || ''}
+              placeholder="-- Select Category --"
+              options={categories.map((c) => ({ value: String(c.id || c.categoryId), label: c.name }))}
+              value={String(formData.categoryId || formData.category || '')}
               onChange={(e) => handleCategoryChange(e.target.value)}
               required
             />
 
             <Select
               label="Subcategory"
-              options={subcategories.map((s) => ({
-                value: s.name || s.id,
-                label: s.name,
-              }))}
-              value={formData.subcategory || formData.subcategoryId || ''}
+              placeholder="-- Select Subcategory --"
+              options={[
+                ...(formData.subcategoryId &&
+                !subcategories.some(
+                  (s) => String(s.id || s.subcategoryId || s.name) === String(formData.subcategoryId)
+                )
+                  ? [
+                      {
+                        value: String(formData.subcategoryId),
+                        label: formData.subcategoryName || `Subcategory #${formData.subcategoryId}`,
+                      },
+                    ]
+                  : []),
+                ...subcategories.map((s) => ({
+                  value: String(s.id || s.subcategoryId || s.name),
+                  label: s.name,
+                })),
+              ]}
+              value={String(formData.subcategoryId || formData.subcategory || '')}
               onChange={(e) => handleSubcategoryChange(e.target.value)}
               disabled={!categoryId}
               required
@@ -316,7 +468,7 @@ export function EditProductPage() {
                     brandId: bObj?.id || bObj?.brandId || prev.brandId,
                   }));
                 }}
-                disabled={!subcategoryId || brands.length === 0}
+                disabled={!subcategoryId && !formData.brand}
                 className="w-full py-2.5 px-3 bg-slate-50 border border-slate-300 focus:border-emerald-600 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none disabled:opacity-50 transition-all"
               >
                 <option value="">
@@ -342,14 +494,20 @@ export function EditProductPage() {
             label="Short Description (Optional)"
             rows={2}
             value={formData.shortDescription || ''}
-            onChange={(e) => handleFieldChange('shortDescription', e.target.value)}
+            onChange={(e) => {
+              descEditedRef.current.short = true;
+              handleFieldChange('shortDescription', e.target.value);
+            }}
           />
 
           <Textarea
             label="Full Technical Description (Optional)"
             rows={4}
             value={formData.fullDescription || ''}
-            onChange={(e) => handleFieldChange('fullDescription', e.target.value)}
+            onChange={(e) => {
+              descEditedRef.current.full = true;
+              handleFieldChange('fullDescription', e.target.value);
+            }}
           />
         </div>
 
@@ -402,7 +560,7 @@ export function EditProductPage() {
               type="number"
               prefix="₹"
               value={formData.mrp}
-              onChange={(e) => handleFieldChange('mrp', Number(e.target.value))}
+              onChange={(e) => handleFieldChange('mrp', e.target.value === '' ? '' : Number(e.target.value))}
               required
             />
 
@@ -411,13 +569,17 @@ export function EditProductPage() {
               type="number"
               prefix="₹"
               value={formData.sellingPrice}
-              onChange={(e) => handleFieldChange('sellingPrice', Number(e.target.value))}
+              onChange={(e) => handleFieldChange('sellingPrice', e.target.value === '' ? '' : Number(e.target.value))}
               required
             />
 
             <Select
               label="Unit of Measure"
-              options={UNITS}
+              options={
+                formData.unit && !UNITS.some((u) => u.value === formData.unit)
+                  ? [{ value: formData.unit, label: formData.unit }, ...UNITS]
+                  : UNITS
+              }
               value={formData.unit}
               onChange={(e) => handleFieldChange('unit', e.target.value)}
               required

@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { useOrder } from '../../hooks/useOrders';
 import { useSellerProfile } from '../../hooks/useSellerProfile';
+import { useAuthStore } from '../../store/authStore';
 import { Button } from '../../components/common/Button';
 import { Modal } from '../../components/common/Modal';
 import { Input } from '../../components/common/Input';
@@ -44,8 +45,9 @@ export function OrderDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const { order, isLoading, updateStatus, isUpdating, generateInvoice, isGeneratingInvoice } = useOrder(id);
+  const { order, isLoading, isError, error, refetch, updateStatus, isUpdating, generateInvoice, isGeneratingInvoice } = useOrder(id);
   const { profile } = useSellerProfile();
+  const user = useAuthStore((state) => state.user);
 
   const handleBack = () => {
     if (location.state?.from) {
@@ -82,7 +84,7 @@ export function OrderDetailPage() {
     podDocumentName: 'Signed_Delivery_Challan_GRN.pdf',
   });
 
-  if (isLoading || !order) {
+  if (isLoading) {
     return (
       <div className="space-y-6 w-full py-8">
         <Skeleton className="h-10 w-64" />
@@ -91,8 +93,30 @@ export function OrderDetailPage() {
     );
   }
 
+  if (!order) {
+    return (
+      <div className="max-w-xl mx-auto py-12 px-6 bg-white rounded-2xl border border-slate-200 text-center space-y-4">
+        <AlertCircle className="w-10 h-10 text-amber-500 mx-auto" />
+        <h2 className="text-lg font-extrabold text-slate-900">
+          {isError ? 'Unable to Load Order Details' : 'Order Not Found'}
+        </h2>
+        <p className="text-xs text-slate-500">
+          {error?.message || `Order #${id} could not be loaded right now.`}
+        </p>
+        <div className="flex items-center justify-center gap-2.5 pt-2">
+          <Button variant="secondary" size="sm" onClick={handleBack} leftIcon={ArrowLeft}>
+            Back to Orders
+          </Button>
+          <Button variant="primary" size="sm" onClick={() => refetch()}>
+            Retry
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   const hasInvoice = Boolean(order.invoice && order.invoice.invoiceNumber);
-  const invoiceNumber = order.invoice?.invoiceNumber || `INV-${order.orderNumber.replace('ORD-', '')}`;
+  const invoiceNumber = order.invoice?.invoiceNumber || `INV-${String(order.orderNumber || order.id || '').replace('ORD-', '')}`;
   const invoiceDate = order.invoice?.invoiceDate || order.createdAt;
 
   // Actions handlers
@@ -701,10 +725,10 @@ export function OrderDetailPage() {
           </h3>
 
           <div className="space-y-1.5 text-xs text-slate-700">
-            <p className="font-bold text-sm text-slate-900">{order.deliveryAddress?.siteName}</p>
-            <p className="leading-relaxed text-slate-600">{order.deliveryAddress?.address}</p>
+            <p className="font-bold text-sm text-slate-900">{order.deliveryAddress?.siteName || order.buyer?.company || 'Delivery Site'}</p>
+            <p className="leading-relaxed text-slate-600">{order.deliveryAddress?.address || order.deliveryAddress?.completeAddress}</p>
             <p className="font-medium text-slate-800">
-              {order.deliveryAddress?.city}, {order.deliveryAddress?.state}
+              {order.deliveryAddress?.city}{order.deliveryAddress?.state ? `, ${order.deliveryAddress.state}` : ''}
             </p>
           </div>
         </div>
@@ -736,8 +760,8 @@ export function OrderDetailPage() {
                   <td className="py-3 px-3 font-bold">
                     {item.quantity} {item.unit}
                   </td>
-                  <td className="py-3 px-3">{formatCurrency(item.unitPrice)}</td>
-                  <td className="py-3 px-3 font-bold text-emerald-600">{item.gstRate}%</td>
+                  <td className="py-3 px-3">{formatCurrency(item.unitPrice ?? item.price)}</td>
+                  <td className="py-3 px-3 font-bold text-emerald-600">{item.gstRate ?? 0}%</td>
                   <td className="py-3 px-3 text-right font-bold text-slate-900">
                     {formatCurrency(item.total)}
                   </td>
@@ -1004,17 +1028,17 @@ export function OrderDetailPage() {
             <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
               <span className="font-bold block text-[11px] text-slate-500 uppercase">BILLED TO:</span>
               <p className="font-bold text-slate-900 text-sm mt-0.5">{order.buyer?.company || order.buyer?.name}</p>
-              <p className="text-slate-600 mt-0.5">{order.deliveryAddress?.address}</p>
+              <p className="text-slate-600 mt-0.5">{order.deliveryAddress?.address || order.deliveryAddress?.completeAddress}</p>
               {order.buyer?.gstin && (
                 <p className="font-mono text-slate-700 mt-1">GSTIN: {order.buyer.gstin}</p>
               )}
             </div>
             <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
               <span className="font-bold block text-[11px] text-slate-500 uppercase">SHIPPED TO SITE:</span>
-              <p className="font-bold text-slate-900 text-sm mt-0.5">{order.deliveryAddress?.siteName}</p>
-              <p className="text-slate-600 mt-0.5">{order.deliveryAddress?.address}</p>
+              <p className="font-bold text-slate-900 text-sm mt-0.5">{order.deliveryAddress?.siteName || order.buyer?.company || 'Delivery Site'}</p>
+              <p className="text-slate-600 mt-0.5">{order.deliveryAddress?.address || order.deliveryAddress?.completeAddress}</p>
               <p className="text-slate-700 mt-1">
-                {order.deliveryAddress?.city}, {order.deliveryAddress?.state}
+                {order.deliveryAddress?.city}{order.deliveryAddress?.state ? `, ${order.deliveryAddress.state}` : ''}
               </p>
             </div>
           </div>
@@ -1040,8 +1064,8 @@ export function OrderDetailPage() {
                     <td className="p-2.5 font-bold">
                       {i.quantity} {i.unit}
                     </td>
-                    <td className="p-2.5">{formatCurrency(i.unitPrice)}</td>
-                    <td className="p-2.5 font-bold text-emerald-700">{i.gstRate}%</td>
+                    <td className="p-2.5">{formatCurrency(i.unitPrice ?? i.price)}</td>
+                    <td className="p-2.5 font-bold text-emerald-700">{i.gstRate ?? 0}%</td>
                     <td className="p-2.5 text-right font-bold text-slate-900">{formatCurrency(i.total)}</td>
                   </tr>
                 ))}

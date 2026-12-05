@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   CreditCard,
@@ -33,9 +33,9 @@ export function PaymentsListPage() {
     const q = searchTerm.toLowerCase();
     const matchesSearch =
       !q ||
-      o.orderNumber.toLowerCase().includes(q) ||
-      o.buyer.company.toLowerCase().includes(q) ||
-      (o.id && o.id.toLowerCase().includes(q));
+      String(o.orderNumber || '').toLowerCase().includes(q) ||
+      String(o.buyer?.company || '').toLowerCase().includes(q) ||
+      (o.id !== undefined && o.id !== null && String(o.id).toLowerCase().includes(q));
 
     const matchesStatus =
       statusFilter === 'All' || o.paymentStatus.toLowerCase().includes(statusFilter.toLowerCase());
@@ -66,7 +66,7 @@ export function PaymentsListPage() {
       PaymentStatus: o.paymentStatus,
       PaymentMethod: o.paymentMethod || (o.paymentStatus === 'Escrow Secured' ? 'HinchMart B2B Escrow' : 'Direct RTGS / NEFT'),
       Date: o.createdAt,
-      SettlementRef: o.utrNumber || o.paymentDetails?.transactionId || (o.id ? `REF-${o.id.replace('ord_', '')}` : '—'),
+      SettlementRef: o.utrNumber || o.paymentDetails?.transactionId || (o.id ? `REF-${String(o.id).replace('ord_', '')}` : '—'),
     }));
     exportToCsv('HinchMart_Payments_Settlement_Ledger', rows);
   };

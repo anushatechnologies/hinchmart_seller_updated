@@ -3,6 +3,7 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { useSellerAuth } from '../context/SellerAuthContext';
 import { useAuthStore } from '../store/authStore';
 import { db } from '../mock/db.js';
+import { getStoredBackendToken, USE_MOCK_API } from '../services/apiClient.js';
 
 export function ProtectedRoute({ children, requiredRole = 'SELLER' }) {
   const { user, sellerProfile, loading } = useSellerAuth();
@@ -16,8 +17,13 @@ export function ProtectedRoute({ children, requiredRole = 'SELLER' }) {
     return () => clearTimeout(timer);
   }, []);
 
-  // Only show blocking loading screen if neither Firebase nor local session is ready, and before timeout
-  const hasLocalSession = Boolean(isAuthenticated || storeUser || localStorage.getItem('sellerId'));
+  const hasBackendToken = Boolean(getStoredBackendToken());
+
+  // Only skip blocking loading screen if a valid live session/token (or mock session) already exists
+  const hasLocalSession = USE_MOCK_API
+    ? Boolean(isAuthenticated || storeUser || (typeof localStorage !== 'undefined' && localStorage.getItem('sellerId')))
+    : hasBackendToken;
+
   if (loading && !timedOut && !hasLocalSession) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-slate-900 text-white">
@@ -27,8 +33,12 @@ export function ProtectedRoute({ children, requiredRole = 'SELLER' }) {
     );
   }
 
-  // 1. Not signed in with Firebase or local session -> Go to login
-  if (!user && !isAuthenticated && !storeUser && !localStorage.getItem('sellerId')) {
+  // 1. Not signed in with Firebase or valid backend JWT -> Go to login
+  const hasValidSession = USE_MOCK_API
+    ? Boolean(user || isAuthenticated || storeUser || (typeof localStorage !== 'undefined' && localStorage.getItem('sellerId')))
+    : Boolean(user || hasBackendToken);
+
+  if (!hasValidSession) {
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 

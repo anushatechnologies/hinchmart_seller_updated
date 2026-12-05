@@ -12,28 +12,109 @@ const DEFAULT_SELLER_EMAIL = 'rajesh.apex7971@hinchmart.com';
 const DEFAULT_SELLER_PWD = 'Password@123';
 const DEFAULT_SELLER_ID = '16';
 
+const TOKEN_STORAGE_KEYS = [
+  'hinchmart_seller_token',
+  'accessToken',
+  'sellerToken',
+  'authToken',
+  'token',
+];
+
 let activeSyncPromise = null;
+let activeForceSync = false;
+let lastAuthExpiredEventAt = 0;
+
+export function clearStoredBackendTokens() {
+  if (typeof localStorage === 'undefined') return;
+  TOKEN_STORAGE_KEYS.forEach((k) => localStorage.removeItem(k));
+}
+
+function isJwtExpired(token, bufferMs = 30000) {
+  if (!token || typeof token !== 'string') return true;
+  const parts = token.split('.');
+  if (parts.length !== 3) return true;
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    const payload = JSON.parse(atob(padded));
+    if (typeof payload?.exp === 'number') {
+      return Date.now() >= payload.exp * 1000 - bufferMs;
+    }
+    return false;
+  } catch (_) {
+    return true;
+  }
+}
+
+function isPublicCatalogGet(config) {
+  if (!config || String(config.method || 'get').toLowerCase() !== 'get') return false;
+  const clean = normalizePath(config.url || '');
+  if (!clean || clean.includes('/api/seller/')) return false;
+  return (
+    clean === '/api/products' ||
+    clean.startsWith('/api/products/') ||
+    clean === '/api/categories' ||
+    clean.startsWith('/api/categories/') ||
+    clean === '/api/subcategories' ||
+    clean.startsWith('/api/subcategories/') ||
+    clean === '/api/brands' ||
+    clean.startsWith('/api/brands/')
+  );
+}
+
+function stripAuthHeader(headers) {
+  if (!headers) return;
+  if (typeof headers.delete === 'function') {
+    headers.delete('Authorization');
+  }
+  delete headers.Authorization;
+  delete headers.authorization;
+}
+
+function handleUnauthenticatedFallback(originalRequest, reqUrl) {
+  clearStoredBackendTokens();
+  if (isPublicCatalogGet(originalRequest) && !originalRequest._skipAuth) {
+    originalRequest._skipAuth = true;
+    stripAuthHeader(originalRequest.headers);
+    return apiClient(originalRequest);
+  }
+  if (!reqUrl.includes('/api/auth/')) {
+    notifyAuthExpired(reqUrl);
+  }
+  return null;
+}
+
+function notifyAuthExpired(url = '') {
+  if (typeof window === 'undefined') return;
+  const now = Date.now();
+  if (now - lastAuthExpiredEventAt < 5000) return;
+  lastAuthExpiredEventAt = now;
+  window.dispatchEvent(new CustomEvent('hinchmart:auth-expired', { detail: { url } }));
+}
 
 /**
- * Returns the currently stored Spring Boot backend JWT accessToken.
+ * Returns the currently stored Spring Boot backend JWT accessToken if valid and unexpired.
  */
 export function getStoredBackendToken() {
   if (typeof localStorage === 'undefined') return null;
   const activeUid = auth?.currentUser?.uid;
   const storedUid = localStorage.getItem('hinchmart_seller_uid');
   if (activeUid && storedUid && activeUid !== storedUid) {
-    ['hinchmart_seller_token', 'accessToken', 'sellerToken', 'authToken', 'token'].forEach((k) =>
-      localStorage.removeItem(k)
-    );
+    clearStoredBackendTokens();
     return null;
   }
-  const token =
-    localStorage.getItem('hinchmart_seller_token') ||
-    localStorage.getItem('accessToken') ||
-    localStorage.getItem('sellerToken') ||
-    localStorage.getItem('authToken') ||
-    localStorage.getItem('token');
-  if (token && typeof token === 'string' && !token.startsWith('jwt_seller_') && token.length > 50 && token.includes('.')) {
+  const token = TOKEN_STORAGE_KEYS.map((k) => localStorage.getItem(k)).find(Boolean);
+  if (
+    token &&
+    typeof token === 'string' &&
+    !token.startsWith('jwt_seller_') &&
+    token.length > 50 &&
+    token.includes('.')
+  ) {
+    if (isJwtExpired(token)) {
+      clearStoredBackendTokens();
+      return null;
+    }
     return token;
   }
   return null;
@@ -102,22 +183,35 @@ export async function resolveLiveBackendToken(forceRefresh = false) {
   if (!forceRefresh) {
     const cached = getStoredBackendToken();
     if (cached) return cached;
+  } else {
+    clearStoredBackendTokens();
   }
 
   if (activeSyncPromise) {
-    return activeSyncPromise;
+    if (!forceRefresh || activeForceSync) {
+      return activeSyncPromise;
+    }
+    try {
+      await activeSyncPromise;
+    } catch (_) {}
   }
 
+  activeForceSync = forceRefresh;
   activeSyncPromise = (async () => {
     try {
       let fbToken = null;
       let user = auth?.currentUser;
 
+      if (!user && typeof auth?.authStateReady === 'function') {
+        try {
+          await auth.authStateReady();
+          user = auth?.currentUser;
+        } catch (_) {}
+      }
+
       if (user && typeof user.getIdToken === 'function') {
         fbToken = await user.getIdToken(forceRefresh);
       }
-
-      // Do not auto-sign-in silently if user is logged out
 
       if (fbToken) {
         const backendToken = await exchangeFirebaseTokenForBackendToken(fbToken, {
@@ -126,12 +220,13 @@ export async function resolveLiveBackendToken(forceRefresh = false) {
           phone: user?.phoneNumber,
         });
         if (backendToken) return backendToken;
-        return getStoredBackendToken() || null;
+        return null;
       }
 
-      return getStoredBackendToken();
+      return forceRefresh ? null : getStoredBackendToken();
     } finally {
       activeSyncPromise = null;
+      activeForceSync = false;
     }
   })();
 
@@ -237,8 +332,10 @@ apiClient.get = function (url, config = {}) {
 // Request Interceptor: Automatically injects valid Spring Boot JWT accessToken & X-Seller-Id
 apiClient.interceptors.request.use(
   async (config) => {
-    // If request already has authorization header, preserve it
-    if (!config.headers.Authorization) {
+    // Skip auth header when retrying public endpoints without stale credentials
+    if (config._skipAuth) {
+      stripAuthHeader(config.headers);
+    } else if (!config.headers.Authorization && !config.headers?.get?.('Authorization')) {
       try {
         const token = await resolveLiveBackendToken();
         if (token) {
@@ -305,26 +402,26 @@ apiClient.interceptors.response.use(
       markSellerApiForbidden(reqUrl);
     }
 
-    if (
-      status === 401 &&
-      originalRequest &&
-      !originalRequest._retry &&
-      !reqUrl.includes('/api/auth/sync')
-    ) {
-      originalRequest._retry = true;
-      try {
-        const refreshedToken = await resolveLiveBackendToken(true);
-        if (refreshedToken) {
-          if (typeof originalRequest.headers?.set === 'function') {
-            originalRequest.headers.set('Authorization', `Bearer ${refreshedToken}`);
-          } else if (originalRequest.headers) {
-            originalRequest.headers['Authorization'] = `Bearer ${refreshedToken}`;
+    if (status === 401 && originalRequest && !reqUrl.includes('/api/auth/sync')) {
+      if (!originalRequest._retry) {
+        originalRequest._retry = true;
+        try {
+          const refreshedToken = await resolveLiveBackendToken(true);
+          if (refreshedToken) {
+            if (typeof originalRequest.headers?.set === 'function') {
+              originalRequest.headers.set('Authorization', `Bearer ${refreshedToken}`);
+            } else if (originalRequest.headers) {
+              originalRequest.headers['Authorization'] = `Bearer ${refreshedToken}`;
+            }
+            return apiClient(originalRequest);
           }
-          return apiClient(originalRequest);
+        } catch (refreshErr) {
+          // Fall through
         }
-      } catch (refreshErr) {
-        // Fall through
       }
+
+      const publicRetry = handleUnauthenticatedFallback(originalRequest, reqUrl);
+      if (publicRetry) return publicRetry;
     }
 
     return Promise.reject(error);

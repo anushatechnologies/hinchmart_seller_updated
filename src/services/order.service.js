@@ -59,18 +59,25 @@ export function normalizeOrder(raw) {
   // Normalize items
   const rawItems = raw.items || raw.orderItems || raw.order_items || [];
   const items = Array.isArray(rawItems)
-    ? rawItems.map((item) => ({
-        id: item.id || item.productId || item.product_id,
-        productId: item.productId || item.product_id || item.id,
-        name: item.name || item.productName || item.product_name || item.title || 'Product Item',
-        sku: item.sku || 'SKU-GEN',
-        quantity: Number(item.quantity ?? item.qty ?? 1),
-        unit: item.unit || 'Pieces',
-        price: Number(item.price ?? item.unitPrice ?? item.unit_price ?? 0),
-        total: Number(item.total ?? item.totalPrice ?? item.total_price ?? ((item.quantity || 1) * (item.price || 0))),
-        imageUrl: item.imageUrl || item.image || null,
-        sellerId: item.sellerId || item.seller_id || raw.sellerId || raw.seller_id,
-      }))
+    ? rawItems.map((item) => {
+        const unitPrice = Number(item.unitPrice ?? item.unit_price ?? item.price ?? 0);
+        return {
+          ...item,
+          id: item.id || item.productId || item.product_id,
+          productId: item.productId || item.product_id || item.id,
+          name: item.name || item.productName || item.product_name || item.title || 'Product Item',
+          sku: item.sku || 'SKU-GEN',
+          hsnCode: item.hsnCode || item.hsn_code || item.hsn || '',
+          quantity: Number(item.quantity ?? item.qty ?? 1),
+          unit: item.unit || 'Pieces',
+          price: unitPrice,
+          unitPrice,
+          gstRate: Number(item.gstRate ?? item.gst_rate ?? item.taxRate ?? 18),
+          total: Number(item.total ?? item.totalPrice ?? item.total_price ?? ((item.quantity || 1) * unitPrice)),
+          imageUrl: item.imageUrl || item.image || null,
+          sellerId: item.sellerId || item.seller_id || raw.sellerId || raw.seller_id,
+        };
+      })
     : [];
 
   const totalAmount = Number(raw.totalAmount ?? raw.total_amount ?? raw.total ?? raw.grandTotal ?? 0);
@@ -95,6 +102,8 @@ export function normalizeOrder(raw) {
     backendStatus: rawStatus,
     paymentStatus,
     deliveryAddress: raw.deliveryAddress || raw.delivery_address || raw.shippingAddress || raw.shipping_address || {
+      siteName: raw.siteName || customerCompany,
+      address: raw.address || 'Delivery Address',
       completeAddress: raw.address || 'Delivery Address',
       city: raw.city || 'Site',
       state: raw.state || '',
@@ -284,7 +293,15 @@ export const orderService = {
           const response = await apiClient.get(`/api/orders/${id}`);
           const data = response.data?.data || response.data;
           if (data) return normalizeOrder(data);
-        } catch (err2) {}
+        } catch (err2) {
+          try {
+            const list = await this.getOrders();
+            const match = (list || []).find(
+              (o) => String(o.id) === String(id) || String(o.orderNumber) === String(id)
+            );
+            if (match) return match;
+          } catch (_) {}
+        }
       }
     }
     await delay(100);

@@ -158,7 +158,21 @@ export const inventoryService = {
           await apiClient.patch(`/api/seller/products/${cleanProductId}/stock`, { stockQty: newStock });
           stockSaved = true;
         } catch (err) {
-          lastError = err;
+          const st = err?.response?.status;
+          if (st === 404 || st === 405) {
+            try {
+              await apiClient.put(`/api/seller/products/${cleanProductId}`, {
+                stockQty: newStock,
+                stock: newStock,
+                reason,
+              });
+              stockSaved = true;
+            } catch (putErr) {
+              lastError = putErr;
+            }
+          } else {
+            lastError = err;
+          }
         }
       }
 
