@@ -163,7 +163,32 @@ export function CompanyProfilePage() {
               <span className="text-[10px] text-slate-400 uppercase font-semibold block">Min Order Value</span>
               <span className="font-bold text-slate-800">{formatCurrency(profile.minOrderValue || 0)}</span>
             </div>
+            <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-100">
+              <span className="text-[10px] text-slate-400 uppercase font-semibold block">Authorized Admin</span>
+              <span className="font-bold text-slate-800 truncate block">{profile.fullName || profile.name || '—'}</span>
+            </div>
+            <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-100">
+              <span className="text-[10px] text-slate-400 uppercase font-semibold block">Business Phone</span>
+              <span className="font-bold text-slate-800 truncate block">{profile.businessPhone || profile.mobileNumber || '—'}</span>
+            </div>
           </div>
+
+          {(profile.companyEmail || profile.website) && (
+            <div className="pt-1 space-y-1.5 text-xs border-t border-slate-100">
+              {profile.companyEmail && (
+                <div className="flex items-center gap-2 text-slate-600">
+                  <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="truncate">{profile.companyEmail}</span>
+                </div>
+              )}
+              {profile.website && (
+                <div className="flex items-center gap-2 text-slate-600">
+                  <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="truncate">{profile.website}</span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Statutory Legal & Tax Identifiers Card */}
@@ -195,6 +220,12 @@ export function CompanyProfilePage() {
               <span className="text-[10px] text-slate-400 uppercase font-semibold block">MSME Udyam ID</span>
               <span className="font-mono text-slate-700 text-xs">
                 {profile.legal?.msme || '—'}
+              </span>
+            </div>
+            <div>
+              <span className="text-[10px] text-slate-400 uppercase font-semibold block">Trade License</span>
+              <span className="font-mono text-slate-700 text-xs">
+                {profile.legal?.tradeLicense || '—'}
               </span>
             </div>
           </div>
@@ -359,14 +390,14 @@ export function CompanyProfilePage() {
               <Building2 className="w-4 h-4 text-emerald-600" />
               Company Overview & Supply Chain Capabilities
             </h3>
-            <p className="text-xs text-slate-700 leading-relaxed">{profile.description}</p>
+            <p className="text-xs text-slate-700 leading-relaxed">{profile.description || 'No company description added yet.'}</p>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-3 text-xs">
               <div className="p-3 bg-slate-50 rounded-lg border border-slate-100">
                 <span className="text-[10px] text-slate-400 block uppercase font-semibold">
                   Employees
                 </span>
-                <span className="font-bold text-slate-800">{profile.employees} Staff</span>
+                <span className="font-bold text-slate-800">{profile.employees ? `${profile.employees} Staff` : '—'}</span>
               </div>
 
               <div className="p-3 bg-slate-50 rounded-lg border border-slate-100">
@@ -382,7 +413,44 @@ export function CompanyProfilePage() {
                 <span className="text-[10px] text-slate-400 block uppercase font-semibold">
                   Verification
                 </span>
-                <span className="font-bold text-emerald-600">Active & Compliant</span>
+                <span className="font-bold text-emerald-600">
+                  {profile.verified ? 'Active & Compliant' : profile.verificationStatus || 'Pending Review'}
+                </span>
+              </div>
+            </div>
+
+            {/* Contact & Admin Details */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-100 text-xs">
+              <div className="flex items-center gap-2 text-slate-700">
+                <User className="w-4 h-4 text-slate-400 shrink-0" />
+                <div>
+                  <span className="text-[10px] text-slate-400 uppercase font-semibold block">Authorized Admin</span>
+                  <span className="font-semibold text-slate-900">
+                    {profile.fullName || profile.name || '—'}
+                    {profile.designation ? ` (${profile.designation})` : ''}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 text-slate-700">
+                <Mail className="w-4 h-4 text-slate-400 shrink-0" />
+                <div className="min-w-0">
+                  <span className="text-[10px] text-slate-400 uppercase font-semibold block">Company Email</span>
+                  <span className="font-semibold text-slate-900 truncate block">{profile.companyEmail || profile.email || '—'}</span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 text-slate-700">
+                <Phone className="w-4 h-4 text-slate-400 shrink-0" />
+                <div>
+                  <span className="text-[10px] text-slate-400 uppercase font-semibold block">Business Phone</span>
+                  <span className="font-semibold text-slate-900">{profile.businessPhone || profile.mobileNumber || '—'}</span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 text-slate-700">
+                <Globe className="w-4 h-4 text-slate-400 shrink-0" />
+                <div className="min-w-0">
+                  <span className="text-[10px] text-slate-400 uppercase font-semibold block">Official Website</span>
+                  <span className="font-semibold text-slate-900 truncate block">{profile.website || '—'}</span>
+                </div>
               </div>
             </div>
           </div>
@@ -396,9 +464,14 @@ export function CompanyProfilePage() {
 
             <div className="space-y-1 text-xs text-slate-700">
               <p className="font-bold text-slate-900">{profile.companyName}</p>
-              <p className="leading-relaxed">{profile.address?.completeAddress}</p>
+              <p className="leading-relaxed">{profile.address?.completeAddress || 'Not provided'}</p>
+              <p className="text-slate-600">
+                {[profile.address?.area, profile.address?.city, profile.address?.district, profile.address?.state, profile.address?.country]
+                  .filter(Boolean)
+                  .join(', ') || '—'}
+              </p>
               <p className="font-mono text-slate-500">
-                PIN: {profile.address?.pincode} • State: {profile.address?.state}
+                PIN: {profile.address?.pincode || '—'} • State: {profile.address?.state || '—'}
               </p>
             </div>
           </div>
@@ -418,7 +491,7 @@ export function CompanyProfilePage() {
                   GSTIN
                 </span>
                 <span className="font-mono font-bold text-slate-900 text-sm">
-                  {profile.legal?.gstin}
+                  {profile.legal?.gstin || 'Not provided'}
                 </span>
               </div>
 
@@ -426,21 +499,28 @@ export function CompanyProfilePage() {
                 <span className="text-[10px] text-slate-400 uppercase font-semibold block">
                   PAN Number
                 </span>
-                <span className="font-mono font-bold text-slate-900">{profile.legal?.pan}</span>
+                <span className="font-mono font-bold text-slate-900">{profile.legal?.pan || 'Not provided'}</span>
               </div>
 
               <div>
                 <span className="text-[10px] text-slate-400 uppercase font-semibold block">
                   LLPIN / CIN
                 </span>
-                <span className="font-mono text-slate-700">{profile.legal?.cin}</span>
+                <span className="font-mono text-slate-700">{profile.legal?.cin || '—'}</span>
               </div>
 
               <div>
                 <span className="text-[10px] text-slate-400 uppercase font-semibold block">
                   MSME Udyam ID
                 </span>
-                <span className="font-mono text-slate-700">{profile.legal?.msme}</span>
+                <span className="font-mono text-slate-700">{profile.legal?.msme || '—'}</span>
+              </div>
+
+              <div>
+                <span className="text-[10px] text-slate-400 uppercase font-semibold block">
+                  Trade License Number
+                </span>
+                <span className="font-mono text-slate-700">{profile.legal?.tradeLicense || '—'}</span>
               </div>
             </div>
           </div>

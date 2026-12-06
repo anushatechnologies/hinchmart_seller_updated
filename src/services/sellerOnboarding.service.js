@@ -349,18 +349,28 @@ export const sellerOnboardingService = {
     const payload = {
       companyName: step2Data.companyName || '',
       businessType: businessType,
-      gstin: (step2Data.gstin || '').toUpperCase().trim(),
-      businessAddress: step2Data.businessAddress || step2Data.completeAddress || '',
-      state: step2Data.state || '',
-      city: step2Data.city || '',
-      pincode: String(step2Data.pincode || '').replace(/\D/g, '').slice(0, 6),
-      district: step2Data.district || step2Data.city || '',
+      gstin: (step2Data.gstin || step2Data.legal?.gstin || '').toUpperCase().trim(),
+      pan: (step2Data.pan || step2Data.panNumber || step2Data.legal?.pan || '').toUpperCase().trim(),
+      cin: (step2Data.cin || step2Data.legal?.cin || '').toUpperCase().trim(),
+      tradeLicense: (step2Data.tradeLicense || step2Data.legal?.tradeLicense || '').trim(),
+      msme: (step2Data.msme || step2Data.legal?.msme || '').toUpperCase().trim(),
+      businessAddress: step2Data.businessAddress || step2Data.completeAddress || step2Data.address?.completeAddress || '',
+      country: step2Data.country || step2Data.address?.country || 'India',
+      state: step2Data.state || step2Data.address?.state || '',
+      city: step2Data.city || step2Data.address?.city || '',
+      area: step2Data.area || step2Data.address?.area || '',
+      pincode: String(step2Data.pincode || step2Data.address?.pincode || '').replace(/\D/g, '').slice(0, 6),
+      district: step2Data.district || step2Data.address?.district || step2Data.city || step2Data.address?.city || '',
       establishedYear: Number(step2Data.establishedYear) || 2026,
       employees: step2Data.employees || '11-50',
       website: step2Data.website || '',
       companyEmail: step2Data.companyEmail || step2Data.email || '',
       businessPhone: step2Data.businessPhone || step2Data.mobileNumber || '',
       description: step2Data.description || '',
+      minOrderValue: Number(step2Data.minOrderValue ?? 0),
+      fullName: step2Data.fullName || step2Data.name || '',
+      designation: step2Data.designation || '',
+      serviceAreas: Array.isArray(step2Data.serviceAreas) ? step2Data.serviceAreas : undefined,
     };
 
     const cleanNumericId = safeNumericSellerId(sellerId);
@@ -371,17 +381,37 @@ export const sellerOnboardingService = {
         const data = response.data?.data || response.data;
         if (data) {
           db.updateSeller({
+            name: payload.fullName || db.getSeller()?.name,
+            fullName: payload.fullName || db.getSeller()?.fullName,
+            designation: payload.designation || db.getSeller()?.designation,
             companyName: payload.companyName,
             businessType: payload.businessType,
+            establishedYear: payload.establishedYear,
+            employees: payload.employees,
+            website: payload.website,
+            companyEmail: payload.companyEmail,
+            email: payload.companyEmail || db.getSeller()?.email,
+            businessPhone: payload.businessPhone,
+            description: payload.description,
+            minOrderValue: payload.minOrderValue,
+            serviceAreas: payload.serviceAreas || db.getSeller()?.serviceAreas,
             address: {
+              ...db.getSeller()?.address,
+              country: payload.country,
               completeAddress: payload.businessAddress,
               state: payload.state,
+              district: payload.district,
               city: payload.city,
+              area: payload.area,
               pincode: payload.pincode,
             },
             legal: {
               ...db.getSeller()?.legal,
               gstin: payload.gstin,
+              pan: payload.pan || db.getSeller()?.legal?.pan || '',
+              cin: payload.cin ?? db.getSeller()?.legal?.cin ?? '',
+              tradeLicense: payload.tradeLicense ?? db.getSeller()?.legal?.tradeLicense ?? '',
+              msme: payload.msme ?? db.getSeller()?.legal?.msme ?? '',
             },
           });
           return {
@@ -399,17 +429,37 @@ export const sellerOnboardingService = {
 
     await delay(150);
     db.updateSeller({
+      name: payload.fullName || db.getSeller()?.name,
+      fullName: payload.fullName || db.getSeller()?.fullName,
+      designation: payload.designation || db.getSeller()?.designation,
       companyName: payload.companyName,
       businessType: payload.businessType,
+      establishedYear: payload.establishedYear,
+      employees: payload.employees,
+      website: payload.website,
+      companyEmail: payload.companyEmail,
+      email: payload.companyEmail || db.getSeller()?.email,
+      businessPhone: payload.businessPhone,
+      description: payload.description,
+      minOrderValue: payload.minOrderValue,
+      serviceAreas: payload.serviceAreas || db.getSeller()?.serviceAreas,
       address: {
+        ...db.getSeller()?.address,
+        country: payload.country,
         completeAddress: payload.businessAddress,
         state: payload.state,
+        district: payload.district,
         city: payload.city,
+        area: payload.area,
         pincode: payload.pincode,
       },
       legal: {
         ...db.getSeller()?.legal,
         gstin: payload.gstin,
+        pan: payload.pan || db.getSeller()?.legal?.pan || '',
+        cin: payload.cin ?? db.getSeller()?.legal?.cin ?? '',
+        tradeLicense: payload.tradeLicense ?? db.getSeller()?.legal?.tradeLicense ?? '',
+        msme: payload.msme ?? db.getSeller()?.legal?.msme ?? '',
       },
     });
 
@@ -654,6 +704,82 @@ export const sellerOnboardingService = {
     const cleanId = normalizeSellerId(sellerId);
     const localSeller = db.getSeller() || {};
 
+    const normalizeProfile = (raw = {}) => {
+      const merged = { ...localSeller, ...raw };
+      const legalSrc = { ...(localSeller.legal || {}), ...(raw.legal || {}) };
+      const addrSrc = { ...(localSeller.address || {}), ...(raw.address || {}) };
+      const bankSrc = { ...(localSeller.bankDetails || {}), ...(raw.bankDetails || raw.bank || {}) };
+
+      const normalized = {
+        ...merged,
+        sellerId: raw.sellerId || localSeller.sellerId || (cleanId ? Number(cleanId) || cleanId : null),
+        name: raw.fullName || raw.ownerName || raw.name || localSeller.name || '',
+        fullName: raw.fullName || raw.ownerName || raw.name || localSeller.fullName || localSeller.name || '',
+        designation: raw.designation || localSeller.designation || '',
+        companyName: raw.companyName || raw.businessName || localSeller.companyName || '',
+        businessType: raw.businessType || localSeller.businessType || 'DISTRIBUTOR',
+        establishedYear: raw.establishedYear || localSeller.establishedYear || new Date().getFullYear(),
+        employees: raw.employees || localSeller.employees || '',
+        website: raw.website || localSeller.website || '',
+        companyEmail: raw.companyEmail || raw.officialEmail || raw.email || localSeller.companyEmail || localSeller.email || '',
+        email: raw.email || raw.companyEmail || localSeller.email || '',
+        businessPhone: raw.businessPhone || raw.phone || raw.mobileNumber || localSeller.businessPhone || localSeller.phone || '',
+        mobileNumber: raw.mobileNumber || raw.phone || localSeller.mobileNumber || localSeller.businessPhone || '',
+        description: raw.description || localSeller.description || '',
+        minOrderValue: raw.minOrderValue ?? localSeller.minOrderValue ?? 0,
+        aadhaarNumber: raw.aadhaarNumber || raw.aadhaar || localSeller.aadhaarNumber || '',
+        serviceAreas:
+          Array.isArray(raw.serviceAreas) && raw.serviceAreas.length > 0
+            ? raw.serviceAreas
+            : localSeller.serviceAreas || ['PAN India'],
+        legal: {
+          gstin: legalSrc.gstin || raw.gstin || '',
+          pan: legalSrc.pan || raw.panNumber || raw.pan || '',
+          cin: legalSrc.cin || raw.cin || '',
+          tradeLicense: legalSrc.tradeLicense || raw.tradeLicense || '',
+          msme: legalSrc.msme || raw.msme || '',
+        },
+        address: {
+          country: addrSrc.country || raw.country || 'India',
+          state: addrSrc.state || raw.state || '',
+          district: addrSrc.district || raw.district || '',
+          city: addrSrc.city || raw.city || '',
+          area: addrSrc.area || raw.area || '',
+          pincode: addrSrc.pincode || raw.pincode || '',
+          completeAddress:
+            addrSrc.completeAddress ||
+            raw.businessAddress ||
+            raw.completeAddress ||
+            raw.addressLine1 ||
+            '',
+        },
+        bankDetails: {
+          bankName: bankSrc.bankName || raw.bankName || '',
+          accountNumber: bankSrc.accountNumber || raw.accountNumber || '',
+          ifsc: bankSrc.ifsc || bankSrc.ifscCode || raw.ifscCode || raw.ifsc || '',
+          accountName: bankSrc.accountName || bankSrc.accountHolderName || raw.accountHolderName || raw.accountName || '',
+          branch: bankSrc.branch || raw.branch || '',
+        },
+      };
+
+      if (!normalized.completionPercentage) {
+        const checks = [
+          normalized.companyName,
+          normalized.companyEmail,
+          normalized.businessPhone,
+          normalized.legal.gstin,
+          normalized.legal.pan,
+          normalized.address.completeAddress || normalized.address.city,
+          normalized.bankDetails.accountNumber,
+          normalized.description,
+        ];
+        const filled = checks.filter((v) => String(v || '').trim().length > 0).length;
+        normalized.completionPercentage = Math.round((filled / checks.length) * 100);
+      }
+
+      return normalized;
+    };
+
     if (!USE_MOCK_API && hasValidLiveAuth() && cleanId) {
       const summaryUrls = [
         `/api/seller/onboarding/${cleanId}/summary`,
@@ -665,13 +791,7 @@ export const sellerOnboardingService = {
           const response = await apiClient.get(url);
           const backendData = response.data?.data || response.data;
           if (backendData && typeof backendData === 'object') {
-            return {
-              ...localSeller,
-              ...backendData,
-              sellerId: backendData.sellerId || Number(cleanId) || cleanId,
-              name: backendData.fullName || backendData.name || localSeller.name,
-              companyName: backendData.companyName || localSeller.companyName,
-            };
+            return normalizeProfile(backendData);
           }
         } catch (profileErr) {
           if (profileErr?.response?.status === 403) {
@@ -682,7 +802,7 @@ export const sellerOnboardingService = {
       }
     }
 
-    return localSeller;
+    return normalizeProfile(localSeller);
   },
 
   /**

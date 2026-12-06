@@ -86,6 +86,25 @@ export function SettingsPage() {
     branch: profile?.bankDetails?.branch || '',
   });
 
+  // Hydrate accountForm & bankForm when profile loads asynchronously
+  useEffect(() => {
+    if (profile) {
+      setAccountForm((prev) => ({
+        ...prev,
+        name: prev.name || profile.fullName || profile.name || user?.name || user?.fullName || '',
+        email: prev.email || profile.companyEmail || profile.email || user?.email || '',
+        phone: prev.phone || profile.businessPhone || profile.mobileNumber || user?.phone || user?.mobile || '',
+      }));
+      setBankForm((prev) => ({
+        accountName: prev.accountName || profile.bankDetails?.accountName || '',
+        accountNumber: prev.accountNumber || profile.bankDetails?.accountNumber || '',
+        ifsc: prev.ifsc || profile.bankDetails?.ifsc || '',
+        bankName: prev.bankName || profile.bankDetails?.bankName || '',
+        branch: prev.branch || profile.bankDetails?.branch || '',
+      }));
+    }
+  }, [profile, user]);
+
   const [notifPrefs, setNotifPrefs] = useState({
     emailOnOrder: true,
     smsOnOrder: true,
@@ -201,17 +220,39 @@ export function SettingsPage() {
     }
   };
 
-  const handleSaveAccount = (e) => {
+  const handleSaveAccount = async (e) => {
     e.preventDefault();
+    if (!accountForm.name.trim()) {
+      addToast({ title: 'Validation Error', message: 'Full Name is required.', type: 'error' });
+      return;
+    }
+    if (!accountForm.email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(accountForm.email.trim())) {
+      addToast({ title: 'Validation Error', message: 'Please enter a valid email address.', type: 'error' });
+      return;
+    }
     setIsSaving(true);
-    setTimeout(() => {
-      setIsSaving(false);
-      addToast({
-        title: 'Account Settings Saved',
-        message: 'Your administrator profile details have been updated',
-        type: 'success',
+    try {
+      await updateProfile({
+        name: accountForm.name.trim(),
+        fullName: accountForm.name.trim(),
+        companyEmail: accountForm.email.trim(),
+        email: accountForm.email.trim(),
+        businessPhone: accountForm.phone.trim(),
       });
-    }, 300);
+      useAuthStore.setState((state) => ({
+        user: state.user
+          ? {
+              ...state.user,
+              name: accountForm.name.trim(),
+              fullName: accountForm.name.trim(),
+              email: accountForm.email.trim(),
+              phone: accountForm.phone.trim(),
+            }
+          : state.user,
+      }));
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleSaveBank = async (e) => {

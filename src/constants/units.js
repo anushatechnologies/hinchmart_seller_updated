@@ -34,6 +34,15 @@ export const BUSINESS_TYPES = [
   { value: 'OTHER', label: 'Other' },
 ];
 
+export const EMPLOYEE_RANGES = [
+  '1-10',
+  '11-50',
+  '50-100',
+  '100-500',
+  '500-1000',
+  '1000+',
+];
+
 export const INDIAN_STATES = [
   'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh',
   'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jharkhand', 'Karnataka',

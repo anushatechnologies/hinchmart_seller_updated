@@ -23,7 +23,7 @@ import {
   businessAddressSchema,
   legalDetailsSchema,
 } from '../../validations/business.schema';
-import { BUSINESS_TYPES, INDIAN_STATES } from '../../constants/units';
+import { BUSINESS_TYPES, EMPLOYEE_RANGES, INDIAN_STATES } from '../../constants/units';
 import { useSellerProfile } from '../../hooks/useSellerProfile';
 import { useUIStore } from '../../store/uiStore';
 import { Input } from '../../components/common/Input';
@@ -249,7 +249,7 @@ export function BusinessOnboardingPage() {
 
                 <Select
                   label="Number of Employees"
-                  options={['1-10', '11-50', '50-100', '100-500', '500+']}
+                  options={EMPLOYEE_RANGES}
                   error={form1.formState.errors.employees?.message}
                   required
                   {...form1.register('employees')}

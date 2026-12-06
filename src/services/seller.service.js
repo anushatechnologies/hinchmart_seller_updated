@@ -23,7 +23,7 @@ onSellerPermissionsReset(() => {
 
 export const sellerService = {
   async getProfile(sellerId) {
-    if (canAccessSellerApi(`/api/sellers/onboarding/${sellerId}/summary`) && sellerId) {
+    if (sellerId) {
       try {
         return await sellerOnboardingService.getSellerProfile(sellerId);
       } catch (err) {
@@ -31,12 +31,63 @@ export const sellerService = {
       }
     }
     await delay(100);
-    return db.getSeller(sellerId);
+    return sellerOnboardingService.getSellerProfile(null);
   },
 
-  async updateProfile(updates) {
-    await delay(150);
-    return db.updateSeller(updates);
+  async updateProfile(updates, explicitSellerId = null) {
+    const current = db.getSeller() || {};
+    const resolvedId =
+      explicitSellerId ||
+      current.sellerId ||
+      current.id ||
+      (typeof localStorage !== 'undefined'
+        ? localStorage.getItem('sellerId') || localStorage.getItem('hinchmart_seller_id')
+        : null);
+
+    if (!USE_MOCK_API && hasValidLiveAuth() && resolvedId) {
+      const hasBankUpdate = Boolean(updates.bankDetails);
+      const hasBusinessUpdate = Boolean(
+        updates.companyName ||
+          updates.companyEmail ||
+          updates.businessPhone ||
+          updates.businessType ||
+          updates.employees ||
+          updates.legal ||
+          updates.address ||
+          updates.description ||
+          updates.website ||
+          updates.minOrderValue !== undefined
+      );
+
+      if (hasBusinessUpdate) {
+        await sellerOnboardingService.submitBusinessDetails(resolvedId, {
+          ...current,
+          ...updates,
+          ...(updates.legal || {}),
+          ...(updates.address || {}),
+        });
+      }
+
+      if (hasBankUpdate) {
+        await sellerOnboardingService.submitBankDetails(resolvedId, {
+          accountHolderName: updates.bankDetails.accountName || updates.bankDetails.accountHolderName || current.name || '',
+          bankName: updates.bankDetails.bankName || '',
+          accountNumber: updates.bankDetails.accountNumber || '',
+          ifscCode: updates.bankDetails.ifsc || updates.bankDetails.ifscCode || '',
+          branch: updates.bankDetails.branch || '',
+        });
+      }
+    } else {
+      await delay(150);
+    }
+
+    const mergedUpdates = {
+      ...updates,
+      ...(updates.legal ? { legal: { ...(current.legal || {}), ...updates.legal } } : {}),
+      ...(updates.address ? { address: { ...(current.address || {}), ...updates.address } } : {}),
+      ...(updates.bankDetails ? { bankDetails: { ...(current.bankDetails || {}), ...updates.bankDetails } } : {}),
+    };
+    return db.updateSeller(mergedUpdates);
   },
 
   async getDocumentVault(sellerId) {

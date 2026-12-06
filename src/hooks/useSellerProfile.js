@@ -50,7 +50,7 @@ export function useSellerProfile(explicitSellerId = null, options = {}) {
   });
 
   const updateProfileMutation = useMutation({
-    mutationFn: (updates) => sellerService.updateProfile(updates),
+    mutationFn: (updates) => sellerService.updateProfile(updates, activeSellerId),
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['seller', 'profile'] });
       addToast({
