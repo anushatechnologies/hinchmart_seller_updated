@@ -1,6 +1,6 @@
 import { db } from '../mock/db.js';
 import { delay, apiClient, USE_MOCK_API } from './apiClient.js';
-import { sendFirebasePhoneOtp, verifyFirebasePhoneOtp } from '../config/firebase.js';
+import { auth, sendFirebasePhoneOtp, verifyFirebasePhoneOtp } from '../config/firebase.js';
 import { authService as coreAuthService } from './authService.js';
 
 export const authService = {
@@ -228,9 +228,8 @@ export const authService = {
     // Get live Firebase token if available
     let token = null;
     try {
-      const { auth: fbAuth } = await import('../config/firebase.js');
-      if (fbAuth?.currentUser && typeof fbAuth.currentUser.getIdToken === 'function') {
-        token = await fbAuth.currentUser.getIdToken();
+      if (auth?.currentUser && typeof auth.currentUser.getIdToken === 'function') {
+        token = await auth.currentUser.getIdToken();
       }
     } catch (_) {}
 

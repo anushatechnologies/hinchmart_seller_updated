@@ -41,8 +41,13 @@ import { useUIStore } from '../../store/uiStore';
 import { BrandLogo } from '../../components/common/BrandLogo';
 import { sellerOnboardingService, extractApiErrorMessage, mapBackendErrorToFieldErrors } from '../../services/sellerOnboarding.service';
 import { authService } from '../../services/authService';
-import { auth, createUserWithEmailAndPassword, signInWithEmailAndPassword } from '../../firebase/firebaseConfig';
-import apiClient, { syncBackendSession } from '../../api/apiClient';
+import {
+  auth,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendPasswordResetEmail,
+} from '../../config/firebase';
+import apiClient, { syncBackendSession, markSellerApiAllowed } from '../../api/apiClient';
 import { db } from '../../mock/db.js';
 import { compressImageFile } from '../../utils/imageCompressor.js';
 import { saveStoredKycPhoto } from '../../utils/documentPhotoUtils.js';
@@ -129,11 +134,16 @@ export function RegisterPage() {
 
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [existingAccountEmail, setExistingAccountEmail] = useState('');
+  const [isSendingReset, setIsSendingReset] = useState(false);
+  const [resetEmailSentTo, setResetEmailSentTo] = useState('');
+
+  const initialEmail = location.state?.email || auth?.currentUser?.email || '';
 
   const [formData, setFormData] = useState({
     fullName: '',
     mobileNumber: initialMobile || '',
-    email: '',
+    email: initialEmail,
     aadhaarNumber: '',
     panCardNumber: '',
     password: '',
@@ -245,6 +255,14 @@ export function RegisterPage() {
     }
 
     setFormData((prev) => ({ ...prev, [field]: formattedVal }));
+
+    if (field === 'email') {
+      const normalizedNext = String(formattedVal || '').trim().toLowerCase();
+      if (existingAccountEmail && normalizedNext !== existingAccountEmail) {
+        setExistingAccountEmail('');
+        setResetEmailSentTo('');
+      }
+    }
 
     // Real-time error clearing & dynamic validation
     if (field === 'accountNumber') {
@@ -365,16 +383,74 @@ export function RegisterPage() {
     if (field === 'gstCertificateImage' && gstFileInputRef.current) gstFileInputRef.current.value = '';
   };
 
+  // Send inline password reset link when email already exists in Firebase
+  const handleSendExistingAccountReset = async () => {
+    const targetEmail = String(formData.email || existingAccountEmail || '').trim().toLowerCase();
+    if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+      addToast({
+        title: 'Valid Email Required',
+        message: 'Please enter a valid business email address first.',
+        type: 'warning',
+      });
+      return;
+    }
+    setIsSendingReset(true);
+    try {
+      if (auth) {
+        await sendPasswordResetEmail(auth, targetEmail);
+      }
+      setResetEmailSentTo(targetEmail);
+      addToast({
+        title: 'Password Reset Link Sent',
+        message: `Sent a reset link to ${targetEmail}. Set your new password from the email, enter it above, and click Next.`,
+        type: 'success',
+      });
+    } catch (err) {
+      addToast({
+        title: 'Could Not Send Reset Link',
+        message: err?.message || 'Unable to send password reset email. Please verify the address.',
+        type: 'error',
+      });
+    } finally {
+      setIsSendingReset(false);
+    }
+  };
+
   // Step 1 Validation (Personal KYC, Statutory IDs, and Password)
   const validateStep1 = () => {
+    const cleanEmail = String(formData.email || '').trim().toLowerCase();
+    const isAlreadySignedInAsEmail = Boolean(
+      cleanEmail &&
+        auth?.currentUser?.email &&
+        auth.currentUser.email.trim().toLowerCase() === cleanEmail
+    );
+    const isExistingAccountMode = Boolean(cleanEmail && existingAccountEmail === cleanEmail);
+    const bypassNewPasswordRules = isAlreadySignedInAsEmail || isExistingAccountMode;
+
+    if (isExistingAccountMode && !isAlreadySignedInAsEmail && String(formData.password || '').length < 6) {
+      const errMap = {
+        password:
+          'Enter your existing password (at least 6 characters), or click "Send Password Reset Link" below.',
+      };
+      setFieldErrors(errMap);
+      focusFirstError(errMap);
+      addToast({
+        title: 'Password Required',
+        message: errMap.password,
+        type: 'warning',
+      });
+      return false;
+    }
+
+    const placeholderStrongPwd = 'ExistingAuth@123';
     const res = step1PersonalSchema.safeParse({
       fullName: formData.fullName,
       mobileNumber: formData.mobileNumber,
-      email: formData.email,
+      email: cleanEmail,
       aadhaarNumber: formData.aadhaarNumber,
       panCardNumber: formData.panCardNumber,
-      password: formData.password,
-      confirmPassword: formData.confirmPassword,
+      password: bypassNewPasswordRules ? placeholderStrongPwd : formData.password,
+      confirmPassword: bypassNewPasswordRules ? placeholderStrongPwd : formData.confirmPassword,
       panCardImage: formData.panCardImage,
       gstin: formData.gstin || undefined,
       aadhaarCardImage: formData.aadhaarCardImage,
@@ -495,30 +571,81 @@ export function RegisterPage() {
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.setItem('hinchmart_registration_in_progress', 'true');
     }
+    const cleanEmail = String(formData.email || '').trim().toLowerCase();
     const cleanMobile = String(formData.mobileNumber || '').replace(/\D/g, '').slice(-10);
     try {
       // 1. Register or Authenticate with Firebase
       let firebaseUser = null;
-      if (auth && formData.email && formData.password) {
-        try {
-          const userCredential = await createUserWithEmailAndPassword(auth, formData.email, formData.password);
-          firebaseUser = userCredential.user;
-        } catch (fbErr) {
-          if (fbErr.code === 'auth/email-already-in-use') {
-            try {
-              // Sign in existing user smoothly
-              const userCredential = await signInWithEmailAndPassword(auth, formData.email, formData.password);
-              firebaseUser = userCredential.user;
-            } catch (loginErr) {
-              if (loginErr.code === 'auth/wrong-password' || loginErr.code === 'auth/invalid-credential' || loginErr.code === 'auth/invalid-login-credentials') {
-                throw new Error('This email is already registered with a different password. Please click Sign In or click Forgot Password to reset.');
-              }
+      const currentSignedInEmail = auth?.currentUser?.email
+        ? auth.currentUser.email.trim().toLowerCase()
+        : '';
+
+      if (auth && cleanEmail) {
+        if (currentSignedInEmail === cleanEmail) {
+          // Reuse active Firebase session when user already signed in as this email
+          firebaseUser = auth.currentUser;
+        } else if (existingAccountEmail === cleanEmail) {
+          // Known existing account: verify password directly without hitting signUp 400 again
+          try {
+            const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, formData.password);
+            firebaseUser = userCredential.user;
+          } catch (loginErr) {
+            if (
+              loginErr.code === 'auth/wrong-password' ||
+              loginErr.code === 'auth/invalid-credential' ||
+              loginErr.code === 'auth/invalid-login-credentials'
+            ) {
+              const pwdMsg =
+                'Incorrect password for this existing account. Enter your current password, click "Send Password Reset Link" below, or use a different email.';
+              setFieldErrors({ password: pwdMsg });
+              focusFirstError({ password: pwdMsg });
+              addToast({
+                title: 'Password Mismatch',
+                message: pwdMsg,
+                type: 'warning',
+              });
+              return;
             }
-          } else {
-            console.warn('Firebase user creation notice:', fbErr.message);
+            throw loginErr;
+          }
+        } else if (formData.password) {
+          try {
+            const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, formData.password);
+            firebaseUser = userCredential.user;
+          } catch (fbErr) {
+            if (fbErr.code === 'auth/email-already-in-use') {
+              try {
+                // Sign in existing user smoothly if password matches
+                const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, formData.password);
+                firebaseUser = userCredential.user;
+              } catch (loginErr) {
+                if (
+                  loginErr.code === 'auth/wrong-password' ||
+                  loginErr.code === 'auth/invalid-credential' ||
+                  loginErr.code === 'auth/invalid-login-credentials'
+                ) {
+                  setExistingAccountEmail(cleanEmail);
+                  const pwdMsg = `${cleanEmail} already has an account with a different password. Enter your existing password, click "Send Password Reset Link" below to set a new password, or use another email.`;
+                  setFieldErrors({ password: pwdMsg });
+                  focusFirstError({ password: pwdMsg });
+                  addToast({
+                    title: 'Existing Account Found',
+                    message: pwdMsg,
+                    type: 'warning',
+                  });
+                  return;
+                }
+                throw loginErr;
+              }
+            } else {
+              console.warn('Firebase user creation notice:', fbErr.message);
+            }
           }
         }
       }
+
+      setExistingAccountEmail('');
+      setResetEmailSentTo('');
 
       // 2. Synchronize user with Spring Boot backend via deduplicated POST /api/auth/sync
       let syncedSellerId = null;
@@ -527,10 +654,42 @@ export function RegisterPage() {
           const syncData = await syncBackendSession({
             name: formData.fullName,
             phone: cleanMobile ? `+91${cleanMobile}` : undefined,
-            email: formData.email,
+            email: cleanEmail,
           });
           if (syncData?.sellerId) {
             syncedSellerId = syncData.sellerId;
+          }
+          const syncedRole = String(syncData?.role || '').toUpperCase();
+          const syncedOnboarding = String(
+            syncData?.onboardingStatus || syncData?.verificationStatus || syncData?.status || ''
+          ).toUpperCase();
+          const isAlreadyApprovedSeller =
+            syncedRole === 'SELLER' ||
+            syncedRole === 'ROLE_SELLER' ||
+            syncedRole === 'ADMIN' ||
+            syncedRole === 'ROLE_ADMIN' ||
+            syncedRole === 'SUPER_ADMIN' ||
+            (syncedRole !== 'CUSTOMER' &&
+              syncedRole !== 'ROLE_CUSTOMER' &&
+              ['VERIFIED', 'APPROVED', 'ACTIVE'].includes(syncedOnboarding));
+
+          if (isAlreadyApprovedSeller) {
+            if (typeof sessionStorage !== 'undefined') {
+              sessionStorage.removeItem('hinchmart_registration_in_progress');
+            }
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem('seller_approved', 'true');
+              localStorage.setItem('seller_role', syncedRole || 'SELLER');
+              localStorage.setItem('seller_onboarding_status', 'VERIFIED');
+            }
+            markSellerApiAllowed();
+            addToast({
+              title: 'Welcome Back!',
+              message: 'Your seller account is already active. Opening your dashboard...',
+              type: 'success',
+            });
+            navigate('/seller/dashboard', { replace: true });
+            return;
           }
         } catch (syncErr) {
           console.warn('Sync notice in step 1:', syncErr.message);
@@ -539,11 +698,12 @@ export function RegisterPage() {
 
       // 3. Submit Step 1: Personal & KYC with PAN file to live backend
       const res = await sellerOnboardingService.submitPersonalKyc({
+        existingSellerId: syncedSellerId,
         name: formData.fullName,
         fullName: formData.fullName,
         phone: formData.mobileNumber,
         mobileNumber: formData.mobileNumber,
-        email: formData.email,
+        email: cleanEmail,
         aadhaarNumber: formData.aadhaarNumber,
         panNumber: formData.panCardNumber,
         panCardNumber: formData.panCardNumber,
@@ -1163,6 +1323,71 @@ export function RegisterPage() {
                 </div>
               </div>
 
+              {/* Existing Account Helper Banner (when email already exists in Firebase with a different password) */}
+              {existingAccountEmail &&
+                String(formData.email || '').trim().toLowerCase() === existingAccountEmail && (
+                  <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-xl space-y-2.5 text-left animate-in fade-in duration-150">
+                    <div className="flex items-start gap-2.5">
+                      <KeyRound className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <div className="text-xs text-slate-800 space-y-1">
+                        <p className="font-extrabold text-amber-950">
+                          Account already exists for {existingAccountEmail}
+                        </p>
+                        <p className="text-[11px] text-slate-700 leading-relaxed">
+                          This email was registered earlier (for example on HinchMart or a previous onboarding attempt).
+                          Enter its current password in the <strong>Password</strong> field above and click{' '}
+                          <strong>Next</strong> to continue onboarding, or reset the password right here without losing
+                          your entered KYC details:
+                        </p>
+                      </div>
+                    </div>
+
+                    {resetEmailSentTo === existingAccountEmail && (
+                      <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] font-semibold text-emerald-900 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>
+                          Reset link sent to <strong>{existingAccountEmail}</strong>! Set your new password from the
+                          email, type that new password above, and click <strong>Next</strong>.
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={handleSendExistingAccountReset}
+                        disabled={isSendingReset}
+                        className="py-1.5 px-3 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        {isSendingReset ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Mail className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {resetEmailSentTo === existingAccountEmail
+                            ? 'Resend Password Reset Link'
+                            : 'Send Password Reset Link'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (typeof sessionStorage !== 'undefined') {
+                            sessionStorage.removeItem('hinchmart_registration_in_progress');
+                          }
+                          navigate('/login', { state: { email: existingAccountEmail } });
+                        }}
+                        className="py-1.5 px-3 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-bold text-xs rounded-lg transition-colors inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>Go to Sign In</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
               {/* Password Strength Indicator */}
               {formData.password && (
                 <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 animate-in fade-in duration-150">
@@ -1299,6 +1524,12 @@ export function RegisterPage() {
               <div className="pt-4 flex items-center justify-between border-t border-slate-100">
                 <Link
                   to="/login"
+                  state={formData.email ? { email: formData.email.trim().toLowerCase() } : undefined}
+                  onClick={() => {
+                    if (typeof sessionStorage !== 'undefined') {
+                      sessionStorage.removeItem('hinchmart_registration_in_progress');
+                    }
+                  }}
                   className="text-xs font-semibold text-slate-500 hover:text-slate-800 underline cursor-pointer inline-flex items-center gap-1"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />

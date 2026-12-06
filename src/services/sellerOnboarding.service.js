@@ -278,8 +278,14 @@ export const sellerOnboardingService = {
         backendData = response.data?.data || response.data;
         backendSellerId = backendData?.sellerId || backendData?.id;
       } catch (apiErr) {
-        const errMsg = extractApiErrorMessage(apiErr, 'Failed to register personal & KYC details on backend.');
-        throw new Error(errMsg);
+        // If this authenticated user already completed Step 1 earlier (syncedSellerId assigned via /api/auth/sync),
+        // resume onboarding cleanly using their existing sellerId instead of failing on 409 Conflict.
+        if (apiErr?.response?.status === 409 && step1Data.existingSellerId) {
+          backendSellerId = safeNumericSellerId(step1Data.existingSellerId);
+        } else {
+          const errMsg = extractApiErrorMessage(apiErr, 'Failed to register personal & KYC details on backend.');
+          throw new Error(errMsg);
+        }
       }
     }
 

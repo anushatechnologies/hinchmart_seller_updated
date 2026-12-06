@@ -2,8 +2,9 @@ import {
   auth,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
   signOut,
-} from '../firebase/firebaseConfig.js';
+} from '../config/firebase.js';
 import {
   apiClient,
   delay,
@@ -408,6 +409,20 @@ export const authService = {
       sessionStorage.removeItem('hinchmart_onboarding_seller_id');
       sessionStorage.removeItem('otp_phone');
       sessionStorage.removeItem('mock_otp');
+    }
+    return { success: true };
+  },
+
+  /**
+   * 3b. Forgot Password — send Firebase password reset link
+   */
+  async forgotPassword(email) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail) {
+      throw new Error('Please enter your registered business email address.');
+    }
+    if (auth && !USE_MOCK_API) {
+      await sendPasswordResetEmail(auth, cleanEmail);
     }
     return { success: true };
   },

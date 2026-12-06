@@ -32,7 +32,7 @@ export function LoginPage() {
   const [authMode, setAuthMode] = useState('EMAIL');
 
   // Email/Password State
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(() => location.state?.email || '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
@@ -42,7 +42,7 @@ export function LoginPage() {
 
   // Forgot Password Modal State
   const [showForgotModal, setShowForgotModal] = useState(false);
-  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotEmail, setForgotEmail] = useState(() => location.state?.email || '');
   const [isForgotSubmitting, setIsForgotSubmitting] = useState(false);
 
   // Phone OTP States: 'ENTER_PHONE' | 'CHECKING' | 'OTP_ENTRY' | 'ACCOUNT_FOUND' | 'NOT_FOUND'
