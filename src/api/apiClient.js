@@ -11,6 +11,9 @@ import apiClient, {
   resetSellerApiPermissions,
   markSellerApiAllowed,
   canAccessSellerApi,
+  markEndpointUnavailable,
+  isEndpointAvailable,
+  onSellerPermissionsReset,
   delay,
   sellerApi,
 } from '../services/apiClient.js';
@@ -29,6 +32,9 @@ export {
   resetSellerApiPermissions,
   markSellerApiAllowed,
   canAccessSellerApi,
+  markEndpointUnavailable,
+  isEndpointAvailable,
+  onSellerPermissionsReset,
   delay,
   apiClient,
 };

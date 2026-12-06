@@ -1,9 +1,25 @@
-import { apiClient, delay, hasValidLiveAuth, canAccessSellerApi } from './apiClient.js';
+import {
+  apiClient,
+  delay,
+  USE_MOCK_API,
+  hasValidLiveAuth,
+  canAccessSellerApi,
+  markSellerApiForbidden,
+  onSellerPermissionsReset,
+} from './apiClient.js';
 import { db } from '../mock/db.js';
 import { sellerOnboardingService } from './sellerOnboarding.service.js';
+import { inventoryService } from './inventory.service.js';
 
 let cachedStoreProfile = null;
+let cachedStoreSellerId = null;
 let lastStoreCheckTime = 0;
+
+onSellerPermissionsReset(() => {
+  cachedStoreProfile = null;
+  cachedStoreSellerId = null;
+  lastStoreCheckTime = 0;
+});
 
 export const sellerService = {
   async getProfile(sellerId) {
@@ -49,7 +65,7 @@ export const sellerService = {
     ];
 
     let backendList = [];
-    if (canAccessSellerApi('/api/seller/documents')) {
+    if (!USE_MOCK_API && canAccessSellerApi('/api/seller/documents')) {
       try {
         const response = await apiClient.get('/api/seller/documents');
         const rawList = response.data?.data || response.data;
@@ -57,16 +73,9 @@ export const sellerService = {
           backendList = rawList;
         }
       } catch (err) {
-        // Fallback
-      }
-    }
-
-    if (sellerId && backendList.length === 0 && canAccessSellerApi('/api/seller/documents')) {
-      try {
-        const docs = await sellerOnboardingService.getSellerDocuments(sellerId);
-        if (Array.isArray(docs)) backendList = docs;
-      } catch (err) {
-        // Fallback
+        if (err?.response?.status === 403) {
+          markSellerApiForbidden('/api/seller/documents');
+        }
       }
     }
 
@@ -208,20 +217,19 @@ export const sellerService = {
    * 1.1 GET /api/seller/store (Get Own Store Profile)
    */
   async getStoreProfile() {
+    const seller = db.getSeller();
+    const storedSellerId = typeof localStorage !== 'undefined' ? localStorage.getItem('sellerId') : null;
+    const activeCacheKey = String(storedSellerId || seller?.sellerId || seller?.id || '');
     const now = Date.now();
-    if (cachedStoreProfile && now - lastStoreCheckTime < 60000) {
+    if (cachedStoreProfile && cachedStoreSellerId === activeCacheKey && now - lastStoreCheckTime < 60000) {
       return cachedStoreProfile;
     }
 
-    const seller = db.getSeller();
-    const storedSellerId = typeof localStorage !== 'undefined' ? localStorage.getItem('sellerId') : null;
     const storedLogo = typeof localStorage !== 'undefined' ? localStorage.getItem('hinchmart_seller_logo') : null;
     const storedBanner = typeof localStorage !== 'undefined' ? localStorage.getItem('hinchmart_seller_banner') : null;
-    const isStoreApproved = typeof localStorage !== 'undefined' && localStorage.getItem('hinchmart_store_active') === 'true';
-    const isVerifiedSeller = seller?.onboardingStatus === 'VERIFIED' || seller?.verificationStatus === 'VERIFIED' || isStoreApproved;
 
-    // Query backend /api/seller/store if authenticated
-    if (hasValidLiveAuth() && canAccessSellerApi('/api/seller/store')) {
+    // Query backend /api/seller/store if authenticated and not forbidden
+    if (!USE_MOCK_API && hasValidLiveAuth() && canAccessSellerApi('/api/seller/store')) {
       try {
         const response = await apiClient.get('/api/seller/store');
         const data = response.data?.data || response.data;
@@ -231,6 +239,7 @@ export const sellerService = {
             logoUrl: data.logoUrl || data.logo || storedLogo || seller?.logo || null,
             bannerUrl: data.bannerUrl || data.banner || storedBanner || seller?.banner || null,
           };
+          cachedStoreSellerId = activeCacheKey;
           lastStoreCheckTime = now;
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem('hinchmart_store_active', 'true');
@@ -240,29 +249,35 @@ export const sellerService = {
           return cachedStoreProfile;
         }
       } catch (err) {
+        if (err?.response?.status === 403) {
+          markSellerApiForbidden('/api/seller/store');
+        }
         lastStoreCheckTime = now;
+        cachedStoreSellerId = activeCacheKey;
       }
     }
 
     await delay(50);
-    const resolvedId = Number(storedSellerId || seller?.storeId || seller?.sellerId || seller?.id || 16);
+    const resolvedId = storedSellerId || seller?.storeId || seller?.sellerId || seller?.id || (USE_MOCK_API ? 16 : null);
     const resolvedName = seller?.companyName || seller?.businessName || seller?.name || 'Seller Store';
 
     cachedStoreProfile = {
-      storeId: resolvedId,
-      sellerId: resolvedId,
+      storeId: resolvedId ? Number(resolvedId) || resolvedId : null,
+      sellerId: resolvedId ? Number(resolvedId) || resolvedId : null,
       sellerName: resolvedName,
       name: seller?.storeName || resolvedName,
       slug: (seller?.storeName || resolvedName).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
       logoUrl: storedLogo || seller?.logo || seller?.logoUrl || null,
       bannerUrl: storedBanner || seller?.banner || seller?.bannerUrl || null,
-      description: seller?.description || 'Premier supplier and distributor on HinchMart marketplace.',
-      status: seller?.status || 'ACTIVE',
-      minOrderValue: Number(seller?.minOrderValue || 500.0),
+      description: seller?.description || '',
+      status: USE_MOCK_API ? (seller?.status || 'ACTIVE') : (seller?.status || 'PENDING'),
+      minOrderValue: Number(seller?.minOrderValue || 0),
       serviceRadiusKm: Number(seller?.serviceRadiusKm || 25),
-      rating: Number(seller?.rating || 4.8),
-      reviewCount: Number(seller?.reviewCount || 34),
+      rating: Number(seller?.rating || 0),
+      reviewCount: Number(seller?.reviewCount || 0),
     };
+    cachedStoreSellerId = activeCacheKey;
+    lastStoreCheckTime = now;
 
     return cachedStoreProfile;
   },
@@ -277,31 +292,42 @@ export const sellerService = {
       logoUrl: storeData.logoUrl || storeData.logo || null,
       bannerUrl: storeData.bannerUrl || storeData.banner || null,
       description: String(storeData.description || '').trim(),
-      minOrderValue: Number(storeData.minOrderValue || 500.0),
+      minOrderValue: Number(storeData.minOrderValue || 0),
       serviceRadiusKm: Number(storeData.serviceRadiusKm || 25),
     };
 
-    // Invalidate local cache and sync localStorage
     cachedStoreProfile = null;
+    cachedStoreSellerId = null;
     lastStoreCheckTime = 0;
-    if (typeof localStorage !== 'undefined') {
-      if (payload.logoUrl) localStorage.setItem('hinchmart_seller_logo', payload.logoUrl);
-      if (payload.bannerUrl) localStorage.setItem('hinchmart_seller_banner', payload.bannerUrl);
-    }
 
-    if (hasValidLiveAuth()) {
+    if (!USE_MOCK_API && hasValidLiveAuth()) {
+      if (!canAccessSellerApi('/api/seller/store')) {
+        throw new Error('Store updates require verified seller permission (/api/seller/store returned 403).');
+      }
       try {
         const response = await apiClient.put('/api/seller/store', payload);
         const data = response.data?.data || response.data;
+        if (typeof localStorage !== 'undefined') {
+          if (payload.logoUrl) localStorage.setItem('hinchmart_seller_logo', payload.logoUrl);
+          if (payload.bannerUrl) localStorage.setItem('hinchmart_seller_banner', payload.bannerUrl);
+        }
         if (data) {
           cachedStoreProfile = data;
           return data;
         }
       } catch (err) {
-        // Fallback
+        if (err?.response?.status === 403) {
+          markSellerApiForbidden('/api/seller/store');
+        }
+        throw new Error(err?.response?.data?.message || err?.message || 'Failed to update store profile on backend.');
       }
     }
+
     await delay(100);
+    if (typeof localStorage !== 'undefined') {
+      if (payload.logoUrl) localStorage.setItem('hinchmart_seller_logo', payload.logoUrl);
+      if (payload.bannerUrl) localStorage.setItem('hinchmart_seller_banner', payload.bannerUrl);
+    }
     return db.updateSeller({
       ...payload,
       logo: payload.logoUrl,
@@ -314,64 +340,16 @@ export const sellerService = {
   },
 
   /**
-   * 6.1 GET /api/seller/warehouses (Get Warehouse Addresses)
+   * 6.1 GET /api/seller/warehouses (delegated to inventoryService to prevent duplicate API & mock leaks)
    */
   async getWarehouseAddresses() {
-    if (canAccessSellerApi('/api/seller/warehouses')) {
-      try {
-        const response = await apiClient.get('/api/seller/warehouses');
-        const data = response.data?.data || response.data;
-        if (Array.isArray(data)) return data;
-      } catch (err) {
-        // Fallback
-      }
-    }
-    await delay(100);
-    return [
-      {
-        id: 1,
-        addressLine1: 'Plot 45, MIDC Industrial Area',
-        addressLine2: 'Phase 2, Turbhe',
-        city: 'Navi Mumbai',
-        state: 'Maharashtra',
-        pincode: '400705',
-        contactPerson: 'Ramesh Patil',
-        contactPhone: '9876543210',
-        isDefault: true,
-      },
-    ];
+    return inventoryService.getWarehouses();
   },
 
   /**
-   * 6.2 POST /api/seller/warehouses (Save Warehouse Pickup Location)
-   * Request Body: { addressLine1, addressLine2, city, state, pincode, contactPerson, contactPhone, isDefault }
+   * 6.2 POST /api/seller/warehouses (delegated to inventoryService)
    */
   async saveWarehouseAddress(warehouseData) {
-    const payload = {
-      addressLine1: String(warehouseData.addressLine1 || '').trim(),
-      addressLine2: String(warehouseData.addressLine2 || '').trim(),
-      city: String(warehouseData.city || '').trim(),
-      state: String(warehouseData.state || '').trim(),
-      pincode: String(warehouseData.pincode || '').trim(),
-      contactPerson: String(warehouseData.contactPerson || '').trim(),
-      contactPhone: String(warehouseData.contactPhone || '').trim(),
-      isDefault: Boolean(warehouseData.isDefault),
-    };
-
-    if (hasValidLiveAuth()) {
-      try {
-        const response = await apiClient.post('/api/seller/warehouses', payload);
-        const data = response.data?.data || response.data;
-        if (data) return data;
-      } catch (err) {
-        // Fallback
-      }
-    }
-    await delay(200);
-    return {
-      id: Date.now(),
-      ...payload,
-      createdAt: new Date().toISOString(),
-    };
+    return inventoryService.createWarehouse(warehouseData);
   },
 };

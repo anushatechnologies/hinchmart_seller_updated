@@ -1,4 +1,4 @@
-import { apiClient, delay, USE_MOCK_API, canAccessSellerApi } from './apiClient.js';
+import { apiClient, delay, USE_MOCK_API, canAccessSellerApi, markSellerApiForbidden } from './apiClient.js';
 import { db } from '../mock/db.js';
 import { getCleanProductImages } from '../utils/productImages.js';
 import { categoryService } from './category.service.js';
@@ -356,26 +356,31 @@ export const sellerProductService = {
       ? (db.getSellerProducts(cleanId) || []).map((p) => normalizeSellerProduct({ ...p, sellerId }))
       : [];
 
-    // 2. Fetch live products from backend (both authenticated seller products and public catalog)
+    // 2. Fetch live products from backend without redundant parallel requests
     let liveSellerProducts = [];
     let livePublicProducts = [];
     if (!USE_MOCK_API) {
       try {
-        const sellerProductsPromise = canAccessSellerApi('/api/seller/products')
-          ? apiClient.get('/api/seller/products', { params: { limit: 100 }, timeout: 5000 })
-          : Promise.reject(new Error('Seller products API forbidden for current role'));
-        const [sellerRes, pubRes] = await Promise.allSettled([
-          sellerProductsPromise,
-          apiClient.get('/api/products', { params: { limit: 100 }, timeout: 5000 }),
-        ]);
-
-        if (sellerRes.status === 'fulfilled') {
-          const rawSeller = sellerRes.value.data?.data || sellerRes.value.data;
-          liveSellerProducts = Array.isArray(rawSeller) ? rawSeller : (rawSeller?.products || rawSeller?.items || []);
+        let sellerFetchSucceeded = false;
+        if (canAccessSellerApi('/api/seller/products')) {
+          try {
+            const sellerRes = await apiClient.get('/api/seller/products', { params: { limit: 100 }, timeout: 5000 });
+            const rawSeller = sellerRes?.data?.data || sellerRes?.data;
+            liveSellerProducts = Array.isArray(rawSeller)
+              ? rawSeller
+              : (rawSeller?.products || rawSeller?.items || []);
+            sellerFetchSucceeded = true;
+          } catch (sellerErr) {
+            if (sellerErr?.response?.status === 403) {
+              markSellerApiForbidden('/api/seller/products');
+            }
+          }
         }
 
-        if (pubRes.status === 'fulfilled') {
-          const rawPub = pubRes.value.data?.data || pubRes.value.data;
+        // Only fall back to public catalog query if seller endpoint failed/forbidden
+        if (!sellerFetchSucceeded) {
+          const pubRes = await apiClient.get('/api/products', { params: { limit: 100 }, timeout: 5000 });
+          const rawPub = pubRes?.data?.data || pubRes?.data;
           livePublicProducts = Array.isArray(rawPub) ? rawPub : (rawPub?.products || rawPub?.items || []);
         }
       } catch (err) {
@@ -762,6 +767,9 @@ export const sellerProductService = {
         if (targetStatus === 'DELETED_BY_ADMIN' || targetStatus === 'DELETED') {
           return curStatus === 'DELETED_BY_ADMIN' || curStatus === 'DELETED' || Boolean(p.deletedByAdmin);
         }
+        if (targetStatus === 'ARCHIVED' || targetStatus === 'INACTIVE') {
+          return curStatus === 'ARCHIVED' || curStatus === 'INACTIVE' || p.active === false;
+        }
         return curStatus === targetStatus;
       });
     }
@@ -1034,6 +1042,9 @@ export const sellerProductService = {
             response = await apiClient.get(`/api/seller/products/${lookupId}`, { timeout: 8000 });
           }
         } catch (sellerErr) {
+          if (sellerErr?.response?.status === 403) {
+            markSellerApiForbidden(`/api/seller/products/${lookupId}`);
+          }
           response = null;
         }
         if (!response) {
@@ -1044,8 +1055,7 @@ export const sellerProductService = {
             const status = err?.response?.status || err?.response?.data?.statusCode;
             const msg = err?.response?.data?.message || err?.message || '';
 
-            // If public endpoint returns 404, the product is NOT public yet (it is either PENDING or REJECTED by admin).
-            // NEVER purge or delete from seller store! Preserve local product with its current status.
+            // If public endpoint returns 404, the product is NOT public yet (PENDING or REJECTED by admin).
             if (status === 404 || msg.toLowerCase().includes('not found')) {
               if (localProduct) {
                 return normalizeSellerProduct(localProduct);
@@ -1054,19 +1064,20 @@ export const sellerProductService = {
           }
         }
 
-          // If query by ID failed with other error and local product has SKU or title, try searching catalog
-          if (!response && localProduct?.title) {
-            try {
-              const searchRes = await apiClient.get('/api/products', { params: { search: localProduct.title, limit: 5 }, timeout: 8000 });
-              const prods = searchRes.data?.data || searchRes.data || [];
-              const items = Array.isArray(prods) ? prods : (prods.products || []);
-              const found = items.find(
-                (p) => String(p.sku || '').toLowerCase() === String(localProduct.sku || '').toLowerCase() ||
-                       String(p.title || '').toLowerCase() === String(localProduct.title || '').toLowerCase()
-              );
-              if (found) response = { data: found };
-            } catch (_) {}
-          }
+        // 3. Single fallback lookup in seller/public list if individual endpoint failed
+        if (!response) {
+          try {
+            const list = await this.getSellerProducts();
+            const foundInList = (list || []).find(
+              (p) =>
+                String(p.id) === String(id) ||
+                String(p.productId) === lookupId ||
+                Number(p.id) === Number(lookupId) ||
+                Number(p.productId) === Number(lookupId)
+            );
+            if (foundInList) return foundInList;
+          } catch (_) {}
+        }
 
         const rawData = response?.data?.data || response?.data;
         if (rawData && (rawData.id || rawData.productId)) {
@@ -1092,31 +1103,93 @@ export const sellerProductService = {
       } catch (apiError) {
         // Fall through to localProduct
       }
+
+      return localProduct && (isRejectedOrPending || !db.getDeletedProductIds().has(cleanIdStr))
+        ? normalizeSellerProduct(localProduct)
+        : null;
     }
 
+    await delay(30);
     if (localProduct && (isRejectedOrPending || !db.getDeletedProductIds().has(cleanIdStr))) {
       return normalizeSellerProduct(localProduct);
     }
-
-      // 4. Try querying catalog list in case the item is in the live batch
-      try {
-        const catRes = await apiClient.get('/api/products', { params: { limit: 100, page: 1 } });
-        const catList = catRes.data?.data || catRes.data || [];
-        const prods = Array.isArray(catList) ? catList : (catList.products || []);
-        const found = prods.find(
-          (p) => String(p.id) === String(id) || String(p.productId) === String(id) || Number(p.id) === Number(id) || Number(p.productId) === Number(id)
-        );
-        if (found) {
-          return normalizeSellerProduct(found);
-        }
-      } catch (_) {}
-
-    await delay(30);
     const allProds = db.getProducts();
     const fallback = allProds.find(
       (p) => String(p.id) === String(id) || String(p.productId) === String(id) || Number(p.id) === Number(id) || Number(p.productId) === Number(id)
     );
     return fallback ? normalizeSellerProduct(fallback) : null;
+  },
+
+  /**
+   * 2b. Header autocomplete suggestions (used by useProductSearchSuggestions)
+   */
+  async getSearchSuggestions(query) {
+    if (!query || !String(query).trim()) return [];
+    const cleanQuery = String(query).trim();
+    const q = cleanQuery.toLowerCase();
+
+    let list = [];
+    if (!USE_MOCK_API) {
+      try {
+        const sellerList = await this.getSellerProducts();
+        if (Array.isArray(sellerList) && sellerList.length > 0) {
+          list = sellerList;
+        } else {
+          const response = await apiClient.get('/api/products', {
+            params: { search: cleanQuery, limit: 8 },
+            timeout: 5000,
+          });
+          const raw = response.data?.data ?? response.data;
+          list = Array.isArray(raw)
+            ? raw
+            : Array.isArray(raw?.content)
+            ? raw.content
+            : Array.isArray(raw?.products)
+            ? raw.products
+            : [];
+        }
+      } catch (_) {
+        list = [];
+      }
+    } else {
+      list = db.getSellerProducts() || [];
+    }
+
+    const normalized = (list || []).map((p) => normalizeSellerProduct(p)).filter(Boolean);
+    const suggestions = [];
+    normalized
+      .filter(
+        (p) =>
+          p.name?.toLowerCase().includes(q) ||
+          p.sku?.toLowerCase().includes(q) ||
+          p.brand?.toLowerCase().includes(q) ||
+          p.category?.toLowerCase().includes(q)
+      )
+      .slice(0, 5)
+      .forEach((p) => {
+        suggestions.push({
+          type: 'PRODUCT',
+          id: p.id,
+          title: p.name,
+          subtitle: `₹${Number(p.sellingPrice || p.price || 0).toLocaleString('en-IN')} / ${p.unit || 'Unit'}`,
+          link: `/seller/products/${p.id}`,
+        });
+      });
+
+    [...new Set(normalized.map((p) => p.brand).filter(Boolean))]
+      .filter((b) => b.toLowerCase().includes(q))
+      .slice(0, 3)
+      .forEach((b, idx) => {
+        suggestions.push({
+          type: 'BRAND',
+          id: `brand_${idx}`,
+          title: b,
+          subtitle: 'Matching Brand',
+          link: `/seller/products?brand=${encodeURIComponent(b)}`,
+        });
+      });
+
+    return suggestions;
   },
 
   /**
@@ -1699,18 +1772,7 @@ export const sellerProductService = {
    * Body: { stockQty }
    */
   async updateStock(id, stockQty) {
-    const cleanQty = Math.max(0, parseInt(stockQty, 10) || 0);
-    const targetId = String(id).replace(/^sp_/, '').trim();
-    const numericId = Number(targetId) || targetId;
-    if (!USE_MOCK_API) {
-      try {
-        await apiClient.patch(`/api/seller/products/${numericId}/stock`, { stockQty: cleanQty });
-      } catch (err) {
-        throw new Error(err?.response?.data?.message || err?.message || 'Failed to update stock on backend.');
-      }
-    }
-    try { db.updateSellerStock(null, id, cleanQty); } catch (_) {}
-    return { id: numericId, stockQty: cleanQty, stock: cleanQty };
+    return this.updateSellerStock(id, stockQty, 'Stock update');
   },
 
   /**

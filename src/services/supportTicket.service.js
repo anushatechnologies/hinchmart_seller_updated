@@ -1,4 +1,4 @@
-import { apiClient, USE_MOCK_API } from './apiClient.js';
+import { apiClient, USE_MOCK_API, canAccessSellerApi, markSellerApiForbidden } from './apiClient.js';
 import { db } from '../mock/db.js';
 
 export const SUPPORT_CATEGORIES = [
@@ -38,29 +38,41 @@ export const supportTicketService = {
     }
 
     if (!USE_MOCK_API) {
-      try {
-        const response = await apiClient.get('/api/seller/help/tickets', { params, timeout: 8000 });
-        const resData = response.data;
-        const rawList = resData?.data || (Array.isArray(resData) ? resData : []);
-        const pagination = resData?.pagination || {
+      if (canAccessSellerApi('/api/seller/help/tickets')) {
+        try {
+          const response = await apiClient.get('/api/seller/help/tickets', { params, timeout: 8000 });
+          const resData = response.data;
+          const rawList = resData?.data || (Array.isArray(resData) ? resData : []);
+          const pagination = resData?.pagination || {
+            page: Number(page) || 1,
+            limit: Number(limit) || 20,
+            total: Array.isArray(rawList) ? rawList.length : 0,
+            totalPages: 1,
+          };
+
+          if (Array.isArray(rawList)) {
+            const cleanSellerId = db.getCleanSellerId();
+            db.setSupportTickets(cleanSellerId, rawList);
+            return { tickets: rawList, pagination };
+          }
+        } catch (err) {
+          if (err?.response?.status === 403) {
+            markSellerApiForbidden('/api/seller/help/tickets');
+          } else {
+            console.warn('Live support tickets fetch notice:', err?.response?.data || err.message);
+          }
+        }
+      }
+
+      return {
+        tickets: [],
+        pagination: {
           page: Number(page) || 1,
           limit: Number(limit) || 20,
-          total: Array.isArray(rawList) ? rawList.length : 0,
+          total: 0,
           totalPages: 1,
-        };
-
-        if (Array.isArray(rawList)) {
-          // Sync live tickets to local store for offline cache
-          const cleanSellerId = db.getCleanSellerId();
-          db.setSupportTickets(cleanSellerId, rawList);
-          return {
-            tickets: rawList,
-            pagination,
-          };
-        }
-      } catch (err) {
-        console.warn('Live support tickets fetch notice (fallback to local cache):', err?.response?.data || err.message);
-      }
+        },
+      };
     }
 
     // Local / Offline fallback
@@ -108,21 +120,21 @@ export const supportTicketService = {
     }
 
     if (!USE_MOCK_API) {
+      if (!canAccessSellerApi('/api/seller/help/tickets')) {
+        throw new Error('Support ticket creation requires verified seller access.');
+      }
       try {
         const response = await apiClient.post('/api/seller/help/tickets', body, { timeout: 10000 });
         const createdTicket = response.data?.data || response.data;
         if (createdTicket && (createdTicket.ticketId || createdTicket.id)) {
-          // Mirror in local db
           db.createSupportTicket(createdTicket);
           return createdTicket;
         }
       } catch (err) {
-        console.warn('Backend ticket creation error, storing locally:', err?.response?.data || err.message);
-        const errMsg = err?.response?.data?.message || err.message;
-        // If 400 validation error from backend, rethrow so UI can highlight
-        if (err?.response?.status === 400) {
-          throw new Error(errMsg || 'Failed to create support ticket');
+        if (err?.response?.status === 403) {
+          markSellerApiForbidden('/api/seller/help/tickets');
         }
+        throw new Error(err?.response?.data?.message || err?.message || 'Failed to create support ticket');
       }
     }
 
@@ -176,6 +188,9 @@ export const supportTicketService = {
     }
 
     if (!USE_MOCK_API) {
+      if (!canAccessSellerApi('/api/seller/help/tickets')) {
+        throw new Error('Replying to support tickets requires verified seller access.');
+      }
       try {
         const response = await apiClient.post(`/api/seller/help/tickets/${ticketId}/messages`, body, { timeout: 10000 });
         const newMessage = response.data?.data || response.data;
@@ -184,10 +199,10 @@ export const supportTicketService = {
           return newMessage;
         }
       } catch (err) {
-        console.warn('Backend message reply error, appending locally:', err?.response?.data || err.message);
-        if (err?.response?.status === 400 || err?.response?.status === 403) {
-          throw new Error(err?.response?.data?.message || 'Failed to send message');
+        if (err?.response?.status === 403) {
+          markSellerApiForbidden('/api/seller/help/tickets');
         }
+        throw new Error(err?.response?.data?.message || err?.message || 'Failed to send message');
       }
     }
 

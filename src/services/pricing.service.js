@@ -43,51 +43,7 @@ export const pricingService = {
   },
 
   async updateProductPrice(id, priceData) {
-    const cleanId = String(id).replace(/^sp_/, '').trim();
-    const payload = {
-      price: Number(priceData.price ?? priceData.sellingPrice),
-      sellingPrice: Number(priceData.sellingPrice ?? priceData.price),
-      mrp: Number(priceData.mrp ?? 0),
-      wholesalePrice:
-        priceData.wholesalePrice !== undefined ? Number(priceData.wholesalePrice) : undefined,
-      bulkPricingTiers: priceData.bulkPricingTiers || priceData.pricingTiers || [],
-    };
-
-    if (!USE_MOCK_API) {
-      try {
-        let response;
-        try {
-          response = await apiClient.patch(`/api/seller/products/${cleanId}/pricing`, payload);
-        } catch (err1) {
-          if (err1?.response?.status === 403 || err1?.response?.status === 404) {
-            try {
-              response = await apiClient.put(`/api/seller/products/${cleanId}`, payload);
-            } catch (err2) {
-              response = await apiClient.put(`/api/products/${cleanId}`, payload);
-            }
-          } else {
-            throw err1;
-          }
-        }
-        const data = response.data?.data || response.data;
-        if (data) return data;
-      } catch (apiErr) {
-        throw new Error(
-          apiErr?.response?.data?.message || apiErr?.message || 'Failed to update product price on backend.'
-        );
-      }
-    }
-
-    await delay(100);
-    return (
-      db.updateSellerPrice(null, id, priceData) ||
-      db.updateProduct(id, {
-        sellingPrice: priceData.sellingPrice,
-        price: priceData.sellingPrice,
-        mrp: priceData.mrp,
-        bulkPricingTiers: priceData.bulkPricingTiers || priceData.pricingTiers,
-      })
-    );
+    return sellerProductService.updateSellerPrice(id, priceData);
   },
 
   /**

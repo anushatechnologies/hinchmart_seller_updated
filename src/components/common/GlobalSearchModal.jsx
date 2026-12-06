@@ -14,13 +14,16 @@ import {
   MicOff,
   Loader2,
 } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useUIStore } from '../../store/uiStore';
 import { db } from '../../mock/db';
+import { USE_MOCK_API } from '../../services/apiClient';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 
 import { searchSellerData } from '../../utils/searchEngine';
 
 export function GlobalSearchModal() {
+  const queryClient = useQueryClient();
   const { globalSearchOpen, setGlobalSearchOpen, addToast } = useUIStore();
   const [query, setQuery] = useState('');
   const [isListening, setIsListening] = useState(false);
@@ -113,7 +116,25 @@ export function GlobalSearchModal() {
 
   if (!globalSearchOpen) return null;
 
-  const searchResults = searchSellerData(query, db) || {
+  let searchSource = db;
+  if (!USE_MOCK_API) {
+    const readCachedList = (prefix, extractFn) => {
+      const entries = queryClient.getQueriesData({ queryKey: [prefix] });
+      for (const [, val] of entries) {
+        const list = extractFn ? extractFn(val) : val;
+        if (Array.isArray(list) && list.length > 0) return list;
+      }
+      return [];
+    };
+    searchSource = {
+      getProducts: () => readCachedList('seller-products'),
+      getOrders: () => readCachedList('orders'),
+      getCustomers: () => readCachedList('customers', (v) => (Array.isArray(v?.data) ? v.data : v)),
+      getQuotations: () => readCachedList('quotations'),
+    };
+  }
+
+  const searchResults = searchSellerData(query, searchSource) || {
     orders: [],
     invoices: [],
     customers: [],
@@ -269,10 +290,10 @@ export function GlobalSearchModal() {
                 >
                   <div>
                     <p className="text-xs font-bold text-slate-900 group-hover:text-emerald-700">
-                      {c.companyName}
+                      {c.companyName || c.company || c.name}
                     </p>
                     <p className="text-[11px] text-slate-500 font-mono">
-                      ID: {c.id} • Attn: {c.name} • {c.city || 'India'}
+                      ID: {c.id} • Attn: {c.name || 'Buyer'} • {c.city || 'India'}
                     </p>
                   </div>
                   <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
@@ -329,17 +350,23 @@ export function GlobalSearchModal() {
                   className="flex items-center justify-between p-2.5 rounded-lg hover:bg-slate-50 cursor-pointer group transition-colors"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <img
-                      src={p.images?.[0]}
-                      alt={p.name}
-                      className="w-9 h-9 rounded object-cover border border-slate-200 shrink-0"
-                    />
+                    {p.images?.[0] || p.imageUrl ? (
+                      <img
+                        src={p.images?.[0] || p.imageUrl}
+                        alt={p.name || p.title}
+                        className="w-9 h-9 rounded object-cover border border-slate-200 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 rounded bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
+                        <Package className="w-4 h-4 text-slate-400" />
+                      </div>
+                    )}
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-slate-900 truncate group-hover:text-emerald-700">
-                        {p.name}
+                        {p.name || p.title}
                       </p>
                       <p className="text-[11px] font-mono text-slate-500">
-                        SKU: {p.sku} • {p.brand}
+                        SKU: {p.sku || '—'} • {p.brand || 'Brand'}
                       </p>
                     </div>
                   </div>

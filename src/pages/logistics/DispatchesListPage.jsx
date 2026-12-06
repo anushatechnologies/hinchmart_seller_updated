@@ -36,8 +36,8 @@ export function DispatchesListPage() {
     const d = o.dispatchDetails || {};
     const matchesSearch =
       !q ||
-      o.orderNumber.toLowerCase().includes(q) ||
-      o.buyer.company.toLowerCase().includes(q) ||
+      String(o.orderNumber || '').toLowerCase().includes(q) ||
+      String(o.buyer?.company || o.buyer?.name || '').toLowerCase().includes(q) ||
       (d.transporter && d.transporter.toLowerCase().includes(q)) ||
       (d.vehicleNo && d.vehicleNo.toLowerCase().includes(q)) ||
       (d.trackingNumber && d.trackingNumber.toLowerCase().includes(q));
@@ -51,8 +51,8 @@ export function DispatchesListPage() {
   const handleExport = () => {
     const rows = filteredDispatches.map((o) => ({
       OrderNumber: o.orderNumber,
-      BuyerCompany: o.buyer.company,
-      DestinationSite: o.deliveryAddress.siteName,
+      BuyerCompany: o.buyer?.company || o.buyer?.name || 'N/A',
+      DestinationSite: o.deliveryAddress?.siteName || o.deliveryAddress?.city || 'N/A',
       Transporter: o.dispatchDetails?.transporter || 'N/A',
       VehicleNo: o.dispatchDetails?.vehicleNo || 'N/A',
       DriverContact: o.dispatchDetails?.driverContact || 'N/A',

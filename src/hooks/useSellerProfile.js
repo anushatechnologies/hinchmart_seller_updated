@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { sellerService } from '../services/seller.service.js';
 import { normalizeSellerId } from '../services/sellerOnboarding.service.js';
+import { USE_MOCK_API, hasValidLiveAuth } from '../services/apiClient.js';
 import { useUIStore } from '../store/uiStore';
 import { useAuthStore } from '../store/authStore';
 import { db } from '../mock/db.js';
@@ -13,34 +14,39 @@ export function useSellerProfile(explicitSellerId = null, options = {}) {
   const user = useAuthStore(state => state.user);
   const onboardingSellerId = useAuthStore(state => state.onboardingSellerId);
 
-  // Derive active clean numeric sellerId dynamically (defaults to 9)
+  // Derive active clean numeric sellerId dynamically without leaking demo IDs in live mode
   const rawSellerId =
     explicitSellerId ||
     onboardingSellerId ||
     user?.sellerId ||
-    user?.id ||
     (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('hinchmart_onboarding_seller_id') : null) ||
-    (typeof localStorage !== 'undefined' ? (localStorage.getItem('hinchmart_active_seller_id') || localStorage.getItem('hinchmart_seller_id')) : null) ||
-    db.getSeller()?.id ||
-    '9';
+    (typeof localStorage !== 'undefined'
+      ? (localStorage.getItem('sellerId') || localStorage.getItem('hinchmart_active_seller_id') || localStorage.getItem('hinchmart_seller_id'))
+      : null) ||
+    (USE_MOCK_API ? (db.getSeller()?.id || '9') : null);
 
-  const activeSellerId = normalizeSellerId(rawSellerId);
+  const activeSellerId = rawSellerId ? normalizeSellerId(rawSellerId) : null;
+  const canQuery = Boolean(activeSellerId) && (USE_MOCK_API || hasValidLiveAuth());
 
   const profileQuery = useQuery({
     queryKey: ['seller', 'profile', activeSellerId],
     queryFn: () => sellerService.getProfile(activeSellerId),
+    enabled: canQuery,
+    staleTime: 1000 * 60 * 2,
   });
 
   const vaultQuery = useQuery({
     queryKey: ['seller', 'vault', activeSellerId],
     queryFn: () => sellerService.getDocumentVault(activeSellerId),
-    enabled: Boolean(activeSellerId) && Boolean(includeVault),
+    enabled: canQuery && Boolean(includeVault),
+    staleTime: 1000 * 60,
   });
 
   const documentsQuery = useQuery({
     queryKey: ['seller', 'documents', activeSellerId],
     queryFn: () => sellerService.getDocuments(activeSellerId),
-    enabled: Boolean(activeSellerId) && Boolean(includeDocuments),
+    enabled: canQuery && Boolean(includeDocuments),
+    staleTime: 1000 * 60,
   });
 
   const updateProfileMutation = useMutation({

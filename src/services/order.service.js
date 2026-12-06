@@ -1,5 +1,13 @@
 import { db } from '../mock/db.js';
-import { apiClient, delay, USE_MOCK_API, canAccessSellerApi, markSellerApiForbidden } from './api.js';
+import {
+  apiClient,
+  delay,
+  USE_MOCK_API,
+  canAccessSellerApi,
+  markSellerApiForbidden,
+  isEndpointAvailable,
+  markEndpointUnavailable,
+} from './api.js';
 import { isValidTransition } from '../constants/orderStatus.js';
 
 export function mapToBackendStatus(status) {
@@ -145,8 +153,8 @@ export const orderService = {
         return null;
       };
 
-      // 1. Try dedicated seller endpoint if permitted: GET /api/seller/orders
-      if (canAccessSellerApi('/api/seller/orders')) {
+      // 1. Try dedicated seller endpoint if permitted & available: GET /api/seller/orders
+      if (canAccessSellerApi('/api/seller/orders') && isEndpointAvailable('/api/seller/orders')) {
         try {
           const response = await apiClient.get('/api/seller/orders', { params: queryParams });
           const list = extractList(response);
@@ -154,14 +162,17 @@ export const orderService = {
             return list.map(normalizeOrder);
           }
         } catch (err1) {
-          if (err1?.response?.status === 403) {
+          const st1 = err1?.response?.status;
+          if (st1 === 403) {
             markSellerApiForbidden('/api/seller/orders');
+          } else if (st1 === 401 || st1 === 404 || st1 === 405) {
+            markEndpointUnavailable('/api/seller/orders');
           }
         }
       }
 
-      // 2. Fallback to general order endpoint independently: GET /api/orders
-      if (canAccessSellerApi('/api/orders')) {
+      // 2. Fallback to general order endpoint: GET /api/orders
+      if (canAccessSellerApi('/api/orders') && isEndpointAvailable('/api/orders')) {
         try {
           const response = await apiClient.get('/api/orders', { params: queryParams });
           const list = extractList(response);
@@ -169,15 +180,16 @@ export const orderService = {
             return list.map(normalizeOrder);
           }
         } catch (err2) {
-          if (err2?.response?.status === 403) {
+          const st2 = err2?.response?.status;
+          if (st2 === 403) {
             markSellerApiForbidden('/api/orders');
+          } else if (st2 === 401 || st2 === 404 || st2 === 405) {
+            markEndpointUnavailable('/api/orders');
           }
         }
       }
 
-      if (!USE_MOCK_API) {
-        return [];
-      }
+      return [];
     }
 
     await delay(150);
@@ -284,25 +296,36 @@ export const orderService = {
    */
   async getOrderById(id) {
     if (!USE_MOCK_API) {
-      try {
-        const response = await apiClient.get(`/api/seller/orders/${id}`);
-        const data = response.data?.data || response.data;
-        if (data) return normalizeOrder(data);
-      } catch (err1) {
+      if (canAccessSellerApi('/api/seller/orders') && isEndpointAvailable('/api/seller/orders')) {
+        try {
+          const response = await apiClient.get(`/api/seller/orders/${id}`);
+          const data = response.data?.data || response.data;
+          if (data) return normalizeOrder(data);
+        } catch (err1) {
+          const st1 = err1?.response?.status;
+          if (st1 === 403) markSellerApiForbidden('/api/seller/orders');
+          else if (st1 === 401 || st1 === 404 || st1 === 405) markEndpointUnavailable('/api/seller/orders');
+        }
+      }
+      if (canAccessSellerApi('/api/orders') && isEndpointAvailable('/api/orders')) {
         try {
           const response = await apiClient.get(`/api/orders/${id}`);
           const data = response.data?.data || response.data;
           if (data) return normalizeOrder(data);
         } catch (err2) {
-          try {
-            const list = await this.getOrders();
-            const match = (list || []).find(
-              (o) => String(o.id) === String(id) || String(o.orderNumber) === String(id)
-            );
-            if (match) return match;
-          } catch (_) {}
+          const st2 = err2?.response?.status;
+          if (st2 === 403) markSellerApiForbidden('/api/orders');
+          else if (st2 === 401 || st2 === 404 || st2 === 405) markEndpointUnavailable('/api/orders');
         }
       }
+      try {
+        const list = await this.getOrders();
+        const match = (list || []).find(
+          (o) => String(o.id) === String(id) || String(o.orderNumber) === String(id)
+        );
+        if (match) return match;
+      } catch (_) {}
+      throw new Error(`Order ${id} not found.`);
     }
     await delay(100);
     const order = db.getOrderById(id);
@@ -446,21 +469,26 @@ export const orderService = {
    */
   async getInvoices() {
     if (!USE_MOCK_API) {
-      try {
-        const response = await apiClient.get('/api/invoices');
-        const raw = response.data?.data ?? response.data;
-        const list = Array.isArray(raw)
-          ? raw
-          : Array.isArray(raw?.content)
-          ? raw.content
-          : Array.isArray(raw?.invoices)
-          ? raw.invoices
-          : null;
-        if (Array.isArray(list) && list.length > 0) {
-          return list;
+      if (canAccessSellerApi('/api/invoices') && isEndpointAvailable('/api/invoices')) {
+        try {
+          const response = await apiClient.get('/api/invoices');
+          const raw = response.data?.data ?? response.data;
+          const list = Array.isArray(raw)
+            ? raw
+            : Array.isArray(raw?.content)
+            ? raw.content
+            : Array.isArray(raw?.invoices)
+            ? raw.invoices
+            : null;
+          if (Array.isArray(list) && list.length > 0) {
+            return list;
+          }
+        } catch (err) {
+          const st = err?.response?.status;
+          if (st === 403) markSellerApiForbidden('/api/invoices');
+          else if (st === 404 || st === 405) markEndpointUnavailable('/api/invoices');
+          else console.warn('GET /api/invoices notice:', err?.response?.data?.message || err.message);
         }
-      } catch (err) {
-        console.warn('GET /api/invoices notice:', err?.response?.data?.message || err.message);
       }
 
       const orders = await this.getOrders();

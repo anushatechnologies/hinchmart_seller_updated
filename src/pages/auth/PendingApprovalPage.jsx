@@ -313,8 +313,8 @@ export function PendingApprovalPage() {
 
   const handleLogout = async () => {
     try {
-      if (authLogout) await authLogout();
-      if (storeLogout) storeLogout();
+      if (storeLogout) await storeLogout();
+      else if (authLogout) await authLogout();
       db.clearAuth();
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem('seller_approved');

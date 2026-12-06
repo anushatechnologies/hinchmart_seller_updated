@@ -294,9 +294,27 @@ export function hasValidLiveAuth() {
 // In-memory set of forbidden endpoints for the current session
 const forbiddenEndpoints = new Set();
 
-function normalizePath(url = '') {
+export function normalizePath(url = '') {
   if (!url || typeof url !== 'string') return '';
   return url.replace(/^https?:\/\/[^/]+/i, '').split('?')[0].replace(/\/$/, '');
+}
+
+const permissionResetListeners = new Set();
+export function onSellerPermissionsReset(listener) {
+  if (typeof listener !== 'function') return () => {};
+  permissionResetListeners.add(listener);
+  return () => permissionResetListeners.delete(listener);
+}
+
+// Track backend endpoints that returned 404/405/401 fallback unavailability in this session
+const unavailableEndpoints = new Set();
+export function markEndpointUnavailable(url = '') {
+  const cleanUrl = normalizePath(url);
+  if (cleanUrl) unavailableEndpoints.add(cleanUrl);
+}
+export function isEndpointAvailable(url = '') {
+  const cleanUrl = normalizePath(url);
+  return cleanUrl ? !unavailableEndpoints.has(cleanUrl) : true;
 }
 
 export function isSellerApiForbidden(url = '') {
@@ -334,6 +352,7 @@ export function markSellerApiForbidden(url = '') {
 
 export function resetSellerApiPermissions() {
   forbiddenEndpoints.clear();
+  unavailableEndpoints.clear();
   if (typeof sessionStorage !== 'undefined') {
     sessionStorage.removeItem('hinch_seller_forbidden');
   }
@@ -341,6 +360,11 @@ export function resetSellerApiPermissions() {
     localStorage.removeItem('hinch_seller_forbidden');
     localStorage.removeItem('seller_api_allowed');
   }
+  permissionResetListeners.forEach((fn) => {
+    try {
+      fn();
+    } catch (_) {}
+  });
 }
 
 export function markSellerApiAllowed() {

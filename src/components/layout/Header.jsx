@@ -292,8 +292,14 @@ export function Header() {
               <p className="text-xs font-extrabold text-slate-900 truncate leading-tight uppercase tracking-tight">
                 {sellerDisplayName}
               </p>
-              <div className="flex items-center gap-1 text-[10px] text-emerald-600 font-bold">
-                <span>✓ Verified Seller</span>
+              <div className="flex items-center gap-1 text-[10px] font-bold">
+                {profile?.verificationStatus === 'Verified' ||
+                profile?.verified ||
+                localStorage.getItem('seller_approved') === 'true' ? (
+                  <span className="text-emerald-600">✓ Verified Seller</span>
+                ) : (
+                  <span className="text-amber-600">Pending Review</span>
+                )}
               </div>
             </div>
 

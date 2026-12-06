@@ -35,7 +35,7 @@ export function TrackingPage() {
     (searchDocket.trim()
       ? trackingOrders.find(
           (o) =>
-            o.orderNumber.toLowerCase().includes(searchDocket.trim().toLowerCase()) ||
+            String(o.orderNumber || '').toLowerCase().includes(searchDocket.trim().toLowerCase()) ||
             (o.dispatchDetails?.trackingNumber &&
               o.dispatchDetails.trackingNumber.toLowerCase().includes(searchDocket.trim().toLowerCase()))
         )

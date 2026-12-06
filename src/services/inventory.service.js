@@ -176,8 +176,8 @@ export const inventoryService = {
         }
       }
 
-      // 2. Inventory adjust ledger: POST /api/seller/inventory/adjust
-      if (canAccessSellerApi('/api/seller/inventory/adjust')) {
+      // 2. Inventory adjust ledger fallback only if direct stock endpoint did not already persist
+      if (!stockSaved && canAccessSellerApi('/api/seller/inventory/adjust')) {
         try {
           const adjustType =
             typeof adjustment === 'object' && adjustment?.adjustmentType

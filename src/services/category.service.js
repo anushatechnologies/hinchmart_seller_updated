@@ -126,6 +126,8 @@ export function normalizeBrand(b) {
  * Helper to fetch all products for the seller across local storage and live backend
  */
 async function getSellerProductsForCatalog(cleanId) {
+  if (!USE_MOCK_API) return [];
+
   const sellerId = `seller_${cleanId}`;
   const numSellerId = Number(cleanId);
 
@@ -144,32 +146,9 @@ async function getSellerProductsForCatalog(cleanId) {
     );
   });
 
-  let backendList = [];
-  if (!USE_MOCK_API && canAccessSellerApi('/api/seller/products')) {
-    try {
-      const response = await apiClient.get('/api/seller/products', { timeout: 6000 });
-      const rawData = response?.data?.data || response?.data;
-      const prods = Array.isArray(rawData) ? rawData : (rawData?.products || []);
-      backendList = prods.filter((p) => {
-        if (!p) return false;
-        if (typeof p.id === 'string' && /^prod_\d+$/i.test(p.id)) return false;
-        const pSellerId = String(p.sellerId || p.vendorId || '').toLowerCase().trim();
-        const pClean = pSellerId.replace(/^seller_/, '');
-        const pNum = Number(pClean) || Number(p.vendorId || 0);
-        return (
-          pSellerId === sellerId.toLowerCase() ||
-          pSellerId === cleanId.toLowerCase() ||
-          pClean === cleanId.toLowerCase() ||
-          (numSellerId > 0 && pNum === numSellerId)
-        );
-      });
-    } catch (_) {}
-  }
-
   const allMap = new Map();
   generalList.forEach((p) => allMap.set(String(p.id || p.productId || p.title), p));
   localList.forEach((p) => allMap.set(String(p.id || p.productId || p.title), p));
-  backendList.forEach((p) => allMap.set(String(p.id || p.productId || p.title), p));
   return Array.from(allMap.values());
 }
 
@@ -187,12 +166,12 @@ export const categoryService = {
     const sellerId = cleanId ? `seller_${cleanId}` : '';
     const numSellerId = cleanId ? Number(cleanId) : 0;
 
-    // 1. Fetch seller-isolated local repository
-    const localCats = cleanId ? (db.getSellerCategories(cleanId) || []) : [];
-    const localSubs = cleanId ? (db.getSellerSubcategories(cleanId) || []) : [];
+    // 1. In mock mode only, read seller-isolated local repository
+    const localCats = USE_MOCK_API && cleanId ? (db.getSellerCategories(cleanId) || []) : [];
+    const localSubs = USE_MOCK_API && cleanId ? (db.getSellerSubcategories(cleanId) || []) : [];
 
-    // 2. Fetch seller's products (live backend + local storage)
-    const sellerProducts = cleanId ? await getSellerProductsForCatalog(cleanId) : [];
+    // 2. Fetch seller's products in mock mode only (avoids 3x duplicate /api/seller/products calls)
+    const sellerProducts = USE_MOCK_API && cleanId ? await getSellerProductsForCatalog(cleanId) : [];
 
     // 3. Fetch backend categories (Admin marketplace categories + seller-owned categories)
     let backendCats = [];
@@ -237,10 +216,12 @@ export const categoryService = {
         console.warn('API getCategories error, using seller store:', apiError?.message);
       }
 
-      // Also fetch live subcategories to populate category.subcategories if not already joined by backend
-      if (options.includeSubcategories) {
+      // Only fetch subcategories separately if requested AND categories didn't already embed them
+      const missingEmbeddedSubs =
+        backendCats.length === 0 || backendCats.every((c) => !Array.isArray(c.subcategories) || c.subcategories.length === 0);
+      if (options.includeSubcategories && missingEmbeddedSubs) {
         try {
-          const subResponse = await apiClient.get('/api/subcategories', { params: { limit: 500 }, timeout: 8000 });
+          const subResponse = await apiClient.get('/api/subcategories', { params: { page: 1, limit: 500 }, timeout: 8000 });
           const rawSubList = Array.isArray(subResponse.data)
             ? subResponse.data
             : Array.isArray(subResponse.data?.data)
@@ -361,8 +342,8 @@ export const categoryService = {
     const sellerId = cleanId ? `seller_${cleanId}` : '';
     const numSellerId = cleanId ? Number(cleanId) : 0;
 
-    const localSubs = cleanId ? (db.getSellerSubcategories(cleanId, categoryId) || []) : [];
-    const sellerProducts = cleanId ? await getSellerProductsForCatalog(cleanId) : [];
+    const localSubs = USE_MOCK_API && cleanId ? (db.getSellerSubcategories(cleanId, categoryId) || []) : [];
+    const sellerProducts = USE_MOCK_API && cleanId ? await getSellerProductsForCatalog(cleanId) : [];
 
     let backendSubs = [];
     if (!USE_MOCK_API) {
@@ -489,8 +470,8 @@ export const categoryService = {
     const sellerId = cleanId ? `seller_${cleanId}` : '';
     const numSellerId = cleanId ? Number(cleanId) : 0;
 
-    const localBrands = cleanId ? (db.getSellerBrands(cleanId, { subcategoryId, categoryId }) || []) : [];
-    const sellerProducts = cleanId ? await getSellerProductsForCatalog(cleanId) : [];
+    const localBrands = USE_MOCK_API && cleanId ? (db.getSellerBrands(cleanId, { subcategoryId, categoryId }) || []) : [];
+    const sellerProducts = USE_MOCK_API && cleanId ? await getSellerProductsForCatalog(cleanId) : [];
 
     let backendBrands = [];
     if (!USE_MOCK_API) {
@@ -901,9 +882,11 @@ export const categoryService = {
 
     if (!USE_MOCK_API) {
       try {
-        await apiClient.put(`/api/categories/${id}`, payload);
+        const response = await apiClient.put(`/api/categories/${id}`, payload);
+        const data = response.data?.data || response.data;
+        if (data) return normalizeCategory(data);
       } catch (apiError) {
-        console.warn('API updateCategory notice:', apiError?.response?.data || apiError.message);
+        throw new Error(apiError?.response?.data?.message || apiError?.message || 'Failed to update category.');
       }
     }
 
@@ -925,7 +908,9 @@ export const categoryService = {
       try {
         await apiClient.delete(`/api/categories/${id}`);
       } catch (apiError) {
-        console.warn('API deleteCategory notice:', apiError?.response?.data || apiError.message);
+        if (apiError?.response?.status !== 404) {
+          throw new Error(apiError?.response?.data?.message || apiError?.message || 'Failed to delete category.');
+        }
       }
     }
 
@@ -957,9 +942,11 @@ export const categoryService = {
 
     if (!USE_MOCK_API) {
       try {
-        await apiClient.put(`/api/subcategories/${id}`, payload);
+        const response = await apiClient.put(`/api/subcategories/${id}`, payload);
+        const data = response.data?.data || response.data;
+        if (data) return normalizeSubcategory(data);
       } catch (apiError) {
-        console.warn('API updateSubcategory notice:', apiError?.response?.data || apiError.message);
+        throw new Error(apiError?.response?.data?.message || apiError?.message || 'Failed to update subcategory.');
       }
     }
 
@@ -981,7 +968,9 @@ export const categoryService = {
       try {
         await apiClient.delete(`/api/subcategories/${id}`);
       } catch (apiError) {
-        console.warn('API deleteSubcategory notice:', apiError?.response?.data || apiError.message);
+        if (apiError?.response?.status !== 404) {
+          throw new Error(apiError?.response?.data?.message || apiError?.message || 'Failed to delete subcategory.');
+        }
       }
     }
 
@@ -1015,9 +1004,11 @@ export const categoryService = {
 
     if (!USE_MOCK_API) {
       try {
-        await apiClient.put(`/api/brands/${id}`, payload);
+        const response = await apiClient.put(`/api/brands/${id}`, payload);
+        const data = response.data?.data || response.data;
+        if (data) return normalizeBrand(data);
       } catch (apiError) {
-        console.warn('API updateBrand notice:', apiError?.response?.data || apiError.message);
+        throw new Error(apiError?.response?.data?.message || apiError?.message || 'Failed to update brand.');
       }
     }
 
@@ -1039,7 +1030,9 @@ export const categoryService = {
       try {
         await apiClient.delete(`/api/brands/${id}`);
       } catch (apiError) {
-        console.warn('API deleteBrand notice:', apiError?.response?.data || apiError.message);
+        if (apiError?.response?.status !== 404) {
+          throw new Error(apiError?.response?.data?.message || apiError?.message || 'Failed to delete brand.');
+        }
       }
     }
 

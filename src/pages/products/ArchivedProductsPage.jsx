@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Archive, RotateCcw, Trash2, ArrowLeft, Eye } from 'lucide-react';
+import { Archive, RotateCcw, Trash2, ArrowLeft, Package } from 'lucide-react';
 import { useProducts } from '../../hooks/useProducts';
 import { DataTable } from '../../components/common/DataTable';
 import { Button } from '../../components/common/Button';
 import { ConfirmationDialog } from '../../components/common/ConfirmationDialog';
 import { formatCurrency } from '../../utils/formatters';
+import { getProductImageUrl } from '../../utils/productImages';
 
 export function ArchivedProductsPage() {
   const { products, restoreProduct, deleteProduct, isLoading } = useProducts({
@@ -18,25 +19,34 @@ export function ArchivedProductsPage() {
     {
       header: 'Archived Product',
       accessorKey: 'name',
-      cell: ({ row }) => (
-        <div className="flex items-center gap-3">
-          <img
-            src={row.images?.[0]}
-            alt={row.name}
-            className="w-10 h-10 rounded object-cover border border-slate-200"
-          />
-          <div>
-            <span className="text-xs font-bold text-slate-900 block">{row.name}</span>
-            <span className="text-[11px] font-mono text-slate-500">SKU: {row.sku}</span>
+      cell: ({ row }) => {
+        const imgUrl = getProductImageUrl(row);
+        return (
+          <div className="flex items-center gap-3">
+            {imgUrl ? (
+              <img
+                src={imgUrl}
+                alt={row.name || row.title || 'Product'}
+                className="w-10 h-10 rounded object-cover border border-slate-200"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded bg-slate-100 border border-slate-200 flex items-center justify-center">
+                <Package className="w-4 h-4 text-slate-400" />
+              </div>
+            )}
+            <div>
+              <span className="text-xs font-bold text-slate-900 block">{row.name || row.title}</span>
+              <span className="text-[11px] font-mono text-slate-500">SKU: {row.sku || '—'}</span>
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       header: 'Category',
       accessorKey: 'category',
       cell: ({ row }) => (
-        <span className="text-xs capitalize">{row.category.replace('-', ' ')}</span>
+        <span className="text-xs capitalize">{String(row.category || row.categoryName || 'General').replace(/-/g, ' ')}</span>
       ),
     },
     {

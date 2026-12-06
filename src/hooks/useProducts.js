@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { sellerProductService } from '../services/sellerProduct.service';
+import { USE_MOCK_API, hasValidLiveAuth } from '../services/apiClient';
 import { useUIStore } from '../store/uiStore';
 
 export const PRODUCT_QUERY_KEYS = {
@@ -16,8 +17,11 @@ export function useProducts(filters = {}) {
   const query = useQuery({
     queryKey: PRODUCT_QUERY_KEYS.list(filters),
     queryFn: () => sellerProductService.getSellerProducts(filters),
-    refetchOnWindowFocus: true,
-    refetchInterval: 10000,
+    enabled: USE_MOCK_API || hasValidLiveAuth(),
+    staleTime: 1000 * 30,
+    refetchOnWindowFocus: false,
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false,
   });
 
   const createMutation = useMutation({
@@ -170,8 +174,8 @@ export function useProduct(id) {
   const query = useQuery({
     queryKey: PRODUCT_QUERY_KEYS.detail(id),
     queryFn: () => sellerProductService.getSellerProductById(id),
-    enabled: Boolean(id),
-    refetchOnWindowFocus: true,
+    enabled: Boolean(id) && (USE_MOCK_API || hasValidLiveAuth()),
+    refetchOnWindowFocus: false,
   });
 
   const updateMutation = useMutation({

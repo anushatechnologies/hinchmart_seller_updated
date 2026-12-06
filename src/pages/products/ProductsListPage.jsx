@@ -97,26 +97,102 @@ export function ProductsListPage() {
 
   const debouncedSearch = useDebounce(searchTerm, 250);
 
-  // Query all products for calculating accurate top stats
-  const { products: allProducts = [] } = useProducts();
-
-  // Query filtered products
+  // Single shared product query — filter & sort client-side in useMemo to avoid duplicate polling requests
   const {
-    products,
+    products: allProducts = [],
     isLoading,
     deleteProduct,
     archiveProduct,
     duplicateProduct,
-  } = useProducts({
-    search: debouncedSearch,
-    status: statusFilter !== 'All' ? statusFilter : undefined,
-    category: selectedCategory !== 'All' ? selectedCategory : undefined,
-    brand: selectedBrand !== 'All' ? selectedBrand : undefined,
-    stockStatus: stockFilter !== 'All' ? stockFilter : undefined,
-    minPrice: minPrice !== '' ? minPrice : undefined,
-    maxPrice: maxPrice !== '' ? maxPrice : undefined,
-    sortBy,
-  });
+  } = useProducts();
+
+  const products = useMemo(() => {
+    let list = Array.isArray(allProducts) ? [...allProducts] : [];
+
+    if (debouncedSearch) {
+      const q = debouncedSearch.toLowerCase().trim();
+      list = list.filter(
+        (p) =>
+          p.title?.toLowerCase().includes(q) ||
+          p.name?.toLowerCase().includes(q) ||
+          p.sku?.toLowerCase().includes(q) ||
+          p.brand?.toLowerCase().includes(q) ||
+          p.category?.toLowerCase().includes(q) ||
+          p.subcategory?.toLowerCase().includes(q)
+      );
+    }
+
+    if (statusFilter && statusFilter !== 'All') {
+      const target = statusFilter.toUpperCase();
+      list = list.filter((p) => {
+        const cur = String(p.status || p.approvalStatus || '').toUpperCase();
+        if (target === 'DELETED_BY_ADMIN' || target === 'DELETED') {
+          return cur === 'DELETED_BY_ADMIN' || cur === 'DELETED' || Boolean(p.deletedByAdmin);
+        }
+        return cur === target;
+      });
+    }
+
+    if (selectedCategory && selectedCategory !== 'All') {
+      list = list.filter(
+        (p) =>
+          String(p.categoryId) === String(selectedCategory) ||
+          p.category?.toLowerCase() === String(selectedCategory).toLowerCase() ||
+          p.categoryName?.toLowerCase() === String(selectedCategory).toLowerCase()
+      );
+    }
+
+    if (selectedBrand && selectedBrand !== 'All') {
+      list = list.filter(
+        (p) =>
+          String(p.brandId) === String(selectedBrand) ||
+          p.brand?.toLowerCase() === String(selectedBrand).toLowerCase() ||
+          p.brandName?.toLowerCase() === String(selectedBrand).toLowerCase()
+      );
+    }
+
+    if (stockFilter && stockFilter !== 'All') {
+      if (stockFilter === 'In Stock') {
+        list = list.filter((p) => Number(p.stock || 0) > 10);
+      } else if (stockFilter === 'Low Stock') {
+        list = list.filter((p) => Number(p.stock || 0) > 0 && Number(p.stock || 0) <= 10);
+      } else if (stockFilter === 'Out of Stock') {
+        list = list.filter((p) => Number(p.stock || 0) === 0);
+      }
+    }
+
+    if (minPrice !== '') {
+      list = list.filter((p) => Number(p.sellingPrice || 0) >= Number(minPrice));
+    }
+    if (maxPrice !== '') {
+      list = list.filter((p) => Number(p.sellingPrice || 0) <= Number(maxPrice));
+    }
+
+    switch (sortBy) {
+      case 'name-asc':
+        list.sort((a, b) => (a.title || a.name || '').localeCompare(b.title || b.name || ''));
+        break;
+      case 'name-desc':
+        list.sort((a, b) => (b.title || b.name || '').localeCompare(a.title || a.name || ''));
+        break;
+      case 'price-low':
+        list.sort((a, b) => Number(a.sellingPrice || 0) - Number(b.sellingPrice || 0));
+        break;
+      case 'price-high':
+        list.sort((a, b) => Number(b.sellingPrice || 0) - Number(a.sellingPrice || 0));
+        break;
+      case 'stock-low':
+        list.sort((a, b) => Number(a.stock || 0) - Number(b.stock || 0));
+        break;
+      case 'stock-high':
+        list.sort((a, b) => Number(b.stock || 0) - Number(a.stock || 0));
+        break;
+      default:
+        break;
+    }
+
+    return list;
+  }, [allProducts, debouncedSearch, statusFilter, selectedCategory, selectedBrand, stockFilter, minPrice, maxPrice, sortBy]);
 
   const { categories = [] } = useCategories();
   const { updateStock } = useInventory();

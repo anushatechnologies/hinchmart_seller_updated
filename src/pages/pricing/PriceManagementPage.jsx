@@ -16,9 +16,9 @@ export function PriceManagementPage() {
 
   const filtered = pricingList.filter(
     (p) =>
-      p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.sku.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.category.toLowerCase().includes(searchTerm.toLowerCase())
+      String(p.name || p.title || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      String(p.sku || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      String(p.category || '').toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   const handleExport = () => {
@@ -54,7 +54,7 @@ export function PriceManagementPage() {
       header: 'Category',
       accessorKey: 'category',
       cell: ({ row }) => (
-        <span className="text-xs capitalize">{row.category.replace('-', ' ')}</span>
+        <span className="text-xs capitalize">{String(row.category || 'General').replace(/-/g, ' ')}</span>
       ),
     },
     {

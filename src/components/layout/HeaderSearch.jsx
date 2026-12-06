@@ -17,7 +17,9 @@ import {
   Tag,
   Building2,
 } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { db } from '../../mock/db';
+import { USE_MOCK_API } from '../../services/apiClient';
 import { useUIStore } from '../../store/uiStore';
 import { useProductSearchSuggestions } from '../../hooks/useProducts';
 import { formatCurrency, formatDate } from '../../utils/formatters';
@@ -27,6 +29,7 @@ import { searchSellerData } from '../../utils/searchEngine';
 export function HeaderSearch() {
   const navigate = useNavigate();
   const location = useLocation();
+  const queryClient = useQueryClient();
   const addToast = useUIStore((state) => state.addToast);
 
   const [query, setQuery] = useState('');
@@ -138,10 +141,28 @@ export function HeaderSearch() {
 
   const { suggestions = [] } = useProductSearchSuggestions(query);
 
-  // Perform Live Prefix & Suffix / Contains Search Across Modules
+  // Search live React Query cached entities in live mode (zero extra network calls, zero mock leak)
   const results = useMemo(() => {
-    return searchSellerData(query, db);
-  }, [query]);
+    if (!query.trim()) return null;
+    if (USE_MOCK_API) {
+      return searchSellerData(query, db);
+    }
+    const readCachedList = (prefix, extractFn) => {
+      const entries = queryClient.getQueriesData({ queryKey: [prefix] });
+      for (const [, val] of entries) {
+        const list = extractFn ? extractFn(val) : val;
+        if (Array.isArray(list) && list.length > 0) return list;
+      }
+      return [];
+    };
+    const liveSource = {
+      getProducts: () => readCachedList('seller-products'),
+      getOrders: () => readCachedList('orders'),
+      getCustomers: () => readCachedList('customers', (v) => (Array.isArray(v?.data) ? v.data : v)),
+      getQuotations: () => readCachedList('quotations'),
+    };
+    return searchSellerData(query, liveSource);
+  }, [query, queryClient]);
 
   const handleSelectResult = (path) => {
     setIsOpen(false);
