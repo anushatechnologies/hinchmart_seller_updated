@@ -7,8 +7,10 @@ import {
   createUserWithEmailAndPassword,
   signOut,
   sendPasswordResetEmail,
+  sendEmailVerification,
   onIdTokenChanged,
 } from '../config/firebase.js';
+import { isVerificationRequired, resetSyncThrottle } from '../services/apiClient.js';
 import apiClient, {
   resetSellerApiPermissions,
   markSellerApiAllowed,
@@ -50,7 +52,16 @@ export const SellerAuthProvider = ({ children }) => {
   const [sellerProfile, setSellerProfile] = useState(null); // Backend Customer/Seller Data
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  // True while the backend refuses /api/auth/sync because the email/phone is not verified yet
+  const [needsVerification, setNeedsVerification] = useState(() => isVerificationRequired());
   const activeSyncPromises = React.useRef(new Map());
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onVerificationChange = (e) => setNeedsVerification(Boolean(e.detail?.required));
+    window.addEventListener('hinchmart:verification-required', onVerificationChange);
+    return () => window.removeEventListener('hinchmart:verification-required', onVerificationChange);
+  }, []);
 
   // Synchronize user with Spring Boot backend (POST /api/auth/sync)
   const syncWithBackend = async (firebaseUser, extraData = {}, forceRefresh = false) => {
@@ -274,7 +285,9 @@ export const SellerAuthProvider = ({ children }) => {
         if (typeof auth?.authStateReady === 'function') {
           await auth.authStateReady();
         }
-        if (getStoredBackendToken()) {
+        // No backend token because the email is unverified is not an expired session: keep the user
+        // signed in so they can verify on /verify-email.
+        if (getStoredBackendToken() || isVerificationRequired()) {
           return;
         }
         clearLocalSellerSession();
@@ -304,6 +317,8 @@ export const SellerAuthProvider = ({ children }) => {
     setError(null);
     try {
       const userCredential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      // The backend only syncs verified accounts, so send the verification link straight away.
+      await sendEmailVerification(userCredential.user).catch(() => {});
       const profile = await syncWithBackend(userCredential.user, { name: fullName, phone });
       return profile;
     } catch (err) {
@@ -359,6 +374,26 @@ export const SellerAuthProvider = ({ children }) => {
     }
   };
 
+  // Sends (or re-sends) the Firebase email verification link to the signed-in user
+  const sendVerificationEmail = async () => {
+    if (!auth.currentUser) throw new Error('Please sign in first.');
+    await sendEmailVerification(auth.currentUser);
+  };
+
+  // After the user clicks the link: reload the account, get a token carrying email_verified, and sync again.
+  // Returns true when the backend accepted the sync.
+  const checkVerification = async () => {
+    const current = auth.currentUser;
+    if (!current) throw new Error('Please sign in first.');
+    await current.reload();
+    if (!auth.currentUser?.emailVerified) return false;
+    await auth.currentUser.getIdToken(true);
+    resetSyncThrottle();
+    activeSyncPromises.current.delete(current.uid);
+    await syncWithBackend(auth.currentUser, {}, true);
+    return !isVerificationRequired();
+  };
+
   return (
     <SellerAuthContext.Provider
       value={{
@@ -376,6 +411,9 @@ export const SellerAuthProvider = ({ children }) => {
         forgotPassword,
         logout,
         refreshProfile,
+        needsVerification,
+        sendVerificationEmail,
+        checkVerification,
       }}
     >
       {children}

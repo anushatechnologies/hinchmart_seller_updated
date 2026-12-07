@@ -9,6 +9,7 @@ import { SellerLayout } from '../components/layout/SellerLayout';
 import { LoginPage } from '../pages/auth/LoginPage';
 import { RegisterPage } from '../pages/auth/RegisterPage';
 import { VerifyOtpPage } from '../pages/auth/VerifyOtpPage';
+import { VerifyEmailPage } from '../pages/auth/VerifyEmailPage';
 import { ForgotPasswordPage } from '../pages/auth/ForgotPasswordPage';
 import { BusinessOnboardingPage } from '../pages/auth/BusinessOnboardingPage';
 import { PendingApprovalPage } from '../pages/auth/PendingApprovalPage';
@@ -97,7 +98,10 @@ import { getStoredBackendToken, USE_MOCK_API } from '../services/apiClient';
 
 export function AppRoutes() {
   const { isAuthenticated } = useAuthStore();
-  const { user: firebaseUser, sellerProfile } = useSellerAuth();
+  const { user: firebaseUser, sellerProfile, needsVerification } = useSellerAuth();
+  // Signed in with Firebase, but the backend won't sync until the email/phone is verified
+  const mustVerify = !USE_MOCK_API && Boolean(firebaseUser) && needsVerification;
+  const verifyRedirect = <Navigate to="/verify-email" replace />;
   const currentRole = String(
     sellerProfile?.role ||
       (typeof localStorage !== 'undefined' ? localStorage.getItem('seller_role') : '') ||
@@ -124,7 +128,7 @@ export function AppRoutes() {
       <Route
         path="/"
         element={
-          <Navigate
+          mustVerify ? verifyRedirect : <Navigate
             to={
               hasActiveSession
                 ? isApproved
@@ -143,7 +147,7 @@ export function AppRoutes() {
       <Route
         path="/login"
         element={
-          hasActiveSession ? (
+          mustVerify ? verifyRedirect : hasActiveSession ? (
             isApproved ? (
               <Navigate to="/seller/dashboard" replace />
             ) : hasSubmittedPending ? (
@@ -159,8 +163,11 @@ export function AppRoutes() {
       <Route
         path="/register"
         element={
+          // A seller mid-registration stays on the form (step 1 isn't saved) and verifies from there
           isRegistrationInProgress ? (
             <RegisterPage />
+          ) : mustVerify ? (
+            verifyRedirect
           ) : hasActiveSession ? (
             isApproved ? (
               <Navigate to="/seller/dashboard" replace />
@@ -176,8 +183,9 @@ export function AppRoutes() {
       />
       <Route path="/verify-otp" element={<VerifyOtpPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-      <Route path="/pending-approval" element={<PendingApprovalPage />} />
-      <Route path="/seller/pending-approval" element={<PendingApprovalPage />} />
+      <Route path="/verify-email" element={<VerifyEmailPage />} />
+      <Route path="/pending-approval" element={mustVerify ? verifyRedirect : <PendingApprovalPage />} />
+      <Route path="/seller/pending-approval" element={mustVerify ? verifyRedirect : <PendingApprovalPage />} />
 
       {/* Seller Onboarding Redirect */}
       <Route

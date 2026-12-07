@@ -194,7 +194,13 @@ async function exchangeFirebaseTokenForBackendToken(firebaseToken, profile = {})
       console.warn('Backend /api/auth/sync exchange failed:', err?.response?.data?.message || err.message);
     }
     const retryAfterSec = Number(err?.response?.headers?.['retry-after']);
-    return { accessToken: null, data: null, status, retryAfterMs: retryAfterSec > 0 ? retryAfterSec * 1000 : 0 };
+    return {
+      accessToken: null,
+      data: null,
+      status,
+      message: err?.response?.data?.message || err?.message || '',
+      retryAfterMs: retryAfterSec > 0 ? retryAfterSec * 1000 : 0,
+    };
   }
 }
 
@@ -204,6 +210,27 @@ const SYNC_FAILURE_COOLDOWN_MS = 10000; // after a failed sync, wait before tryi
 const SYNC_RATE_LIMIT_COOLDOWN_MS = 60000; // after a 429, wait (or honour Retry-After)
 let lastSync = { uid: null, at: 0, result: null };
 let syncBlockedUntil = 0;
+
+// The backend refuses /api/auth/sync (403) until the Firebase account's email or phone is verified.
+let verificationRequired = false;
+export function isVerificationRequired() {
+  return verificationRequired;
+}
+/** Lets an explicit user action (e.g. "I've verified my email") sync immediately instead of waiting out a cooldown. */
+export function resetSyncThrottle() {
+  syncBlockedUntil = 0;
+  lastSync = { uid: null, at: 0, result: null };
+}
+function isVerificationError(result) {
+  return result?.status === 403 && /verify your (email|phone)/i.test(String(result?.message || ''));
+}
+function setVerificationRequired(value) {
+  if (verificationRequired === value) return;
+  verificationRequired = value;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('hinchmart:verification-required', { detail: { required: value } }));
+  }
+}
 
 /**
  * Deduplicated backend session sync via POST /api/auth/sync.
@@ -256,11 +283,28 @@ export async function syncBackendSession(profile = {}, { forceRefresh = false } 
 
       if (fbToken) {
         if (forceRefresh) clearStoredBackendTokens();
-        const result = await exchangeFirebaseTokenForBackendToken(fbToken, {
+        const syncProfile = {
           email: profile.email || user?.email,
           name: profile.name || user?.displayName,
           phone: profile.phone || user?.phoneNumber,
-        });
+        };
+        let result = await exchangeFirebaseTokenForBackendToken(fbToken, syncProfile);
+
+        if (isVerificationError(result)) {
+          // The backend reads email_verified from the ID token. If the user has verified since that token
+          // was issued, reload the account and retry once with a fresh token.
+          try {
+            await user.reload();
+          } catch (_) {}
+          const freshUser = auth?.currentUser || user;
+          if (freshUser?.emailVerified) {
+            const freshToken = await freshUser.getIdToken(true);
+            result = await exchangeFirebaseTokenForBackendToken(freshToken, syncProfile);
+          }
+          setVerificationRequired(isVerificationError(result));
+        } else if (result?.accessToken || result?.data) {
+          setVerificationRequired(false);
+        }
         let session = null;
         if (result?.data) {
           session = {

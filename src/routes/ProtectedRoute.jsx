@@ -6,7 +6,7 @@ import { db } from '../mock/db.js';
 import { getStoredBackendToken, USE_MOCK_API } from '../services/apiClient.js';
 
 export function ProtectedRoute({ children, requiredRole = 'SELLER' }) {
-  const { user, sellerProfile, loading } = useSellerAuth();
+  const { user, sellerProfile, loading, needsVerification } = useSellerAuth();
   const { isAuthenticated, user: storeUser } = useAuthStore();
   const location = useLocation();
 
@@ -42,6 +42,11 @@ export function ProtectedRoute({ children, requiredRole = 'SELLER' }) {
 
   if (!hasValidSession) {
     return <Navigate to="/login" state={{ from: location }} replace />;
+  }
+
+  // Backend refuses to sync until the email/phone is verified
+  if (!USE_MOCK_API && user && needsVerification) {
+    return <Navigate to="/verify-email" replace />;
   }
 
   // 2. Ensure active seller ID is available (never inherit mock demo seller ID in live mode)

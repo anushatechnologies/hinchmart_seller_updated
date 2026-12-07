@@ -46,8 +46,10 @@ import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   sendPasswordResetEmail,
+  sendEmailVerification,
 } from '../../config/firebase';
 import apiClient, { syncBackendSession, markSellerApiAllowed } from '../../api/apiClient';
+import { isVerificationRequired, resetSyncThrottle } from '../../services/apiClient';
 import { db } from '../../mock/db.js';
 import { compressImageFile } from '../../utils/imageCompressor.js';
 import { saveStoredKycPhoto } from '../../utils/documentPhotoUtils.js';
@@ -633,6 +635,9 @@ export function RegisterPage() {
           try {
             const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, formData.password);
             firebaseUser = userCredential.user;
+            // The backend only syncs verified accounts: send the link now so the seller can verify right away.
+            await sendEmailVerification(firebaseUser).catch(() => {});
+            sessionStorage.setItem(`hinchmart_verify_sent_${firebaseUser.uid}`, String(Date.now()));
           } catch (fbErr) {
             if (fbErr.code === 'auth/email-already-in-use') {
               try {
@@ -671,6 +676,8 @@ export function RegisterPage() {
       // 2. Synchronize user with Spring Boot backend via deduplicated POST /api/auth/sync
       let syncedSellerId = null;
       if (firebaseUser) {
+        // Explicit user action: don't let an earlier failed sync's cooldown block this attempt
+        resetSyncThrottle();
         try {
           const syncData = await syncBackendSession({
             name: formData.fullName,
@@ -714,6 +721,22 @@ export function RegisterPage() {
           }
         } catch (syncErr) {
           console.warn('Sync notice in step 1:', syncErr.message);
+        }
+
+        if (isVerificationRequired()) {
+          // The backend won't create the seller record until the email is verified. Keep the seller on this
+          // form (step 1 isn't saved anywhere); pressing Continue again after verifying re-checks automatically.
+          const sentKey = `hinchmart_verify_sent_${firebaseUser.uid}`;
+          const lastSent = Number(sessionStorage.getItem(sentKey) || 0);
+          if (Date.now() - lastSent > 60000) {
+            await sendEmailVerification(firebaseUser).catch(() => {});
+            sessionStorage.setItem(sentKey, String(Date.now()));
+          }
+          const verifyMsg = `Verify your email first: open the link we sent to ${cleanEmail} (check spam too), then click Continue again.`;
+          setFieldErrors({ email: verifyMsg });
+          focusFirstError({ email: verifyMsg });
+          addToast({ title: 'Verify Your Email', message: verifyMsg, type: 'warning' });
+          return;
         }
       }
 
