@@ -376,10 +376,15 @@ export const sellerOnboardingService = {
     const cleanNumericId = safeNumericSellerId(sellerId);
 
     if (!USE_MOCK_API) {
+      let response;
       try {
-        const response = await apiClient.post(`/api/seller/onboarding/${cleanNumericId}/step2-business`, payload);
-        const data = response.data?.data || response.data;
-        if (data) {
+        response = await apiClient.post(`/api/seller/onboarding/${cleanNumericId}/step2-business`, payload);
+      } catch (apiErr) {
+        // Never fall back to local storage in live mode: the admin must receive these details.
+        throw new Error(extractApiErrorMessage(apiErr, 'Failed to save business & tax details.'));
+      }
+      const data = response.data?.data || response.data || {};
+      {
           db.updateSeller({
             name: payload.fullName || db.getSeller()?.name,
             fullName: payload.fullName || db.getSeller()?.fullName,
@@ -420,10 +425,6 @@ export const sellerOnboardingService = {
             data: { sellerId: cleanNumericId, ...payload, step2Status: 'COMPLETED', ...data },
             message: 'Business and Tax details saved successfully',
           };
-        }
-      } catch (apiErr) {
-        console.warn('Backend step2-business notice (falling back to client storage):', apiErr?.response?.data?.message || apiErr.message);
-        // Fall back gracefully to local storage so user registration flow is never blocked
       }
     }
 
@@ -517,11 +518,16 @@ export const sellerOnboardingService = {
       branchName: step3Data.branchName || step3Data.branch || 'Main Branch',
     };
 
-    if (!USE_MOCK_API && canAccessSellerApi(`/api/seller/onboarding/${cleanNumericId}/step3-bank`)) {
+    if (!USE_MOCK_API) {
+      let response;
       try {
-        const response = await apiClient.post(`/api/seller/onboarding/${cleanNumericId}/step3-bank`, payload);
-        const data = response.data?.data || response.data;
-        if (data) {
+        response = await apiClient.post(`/api/seller/onboarding/${cleanNumericId}/step3-bank`, payload);
+      } catch (apiErr) {
+        // Never fall back to local storage in live mode: the admin must receive these details.
+        throw new Error(extractApiErrorMessage(apiErr, 'Failed to save bank settlement details.'));
+      }
+      const data = response.data?.data || response.data || {};
+      {
           db.updateSeller({
             bank: {
               bankName: payload.bankName,
@@ -545,10 +551,6 @@ export const sellerOnboardingService = {
             },
             message: 'Bank and settlement details saved successfully',
           };
-        }
-      } catch (apiErr) {
-        console.warn('Backend step3-bank notice (falling back to client storage):', apiErr?.response?.data?.message || apiErr.message);
-        // Fall back gracefully to local storage
       }
     }
 
@@ -638,64 +640,6 @@ export const sellerOnboardingService = {
       },
     };
   },
-
-  /**
-   * 5. Final submission for admin review
-   */
-  async finalSubmit(sellerId, additionalData = {}) {
-    const cleanNumericId = safeNumericSellerId(sellerId);
-
-    if (!USE_MOCK_API && canAccessSellerApi(`/api/seller/onboarding/${cleanNumericId}/final-submit`)) {
-      try {
-        const response = await apiClient.post(`/api/seller/onboarding/${cleanNumericId}/final-submit`, additionalData);
-        const data = response.data?.data || response.data;
-        if (data) {
-          db.updateSeller({
-            verified: false,
-            verificationStatus: 'Under Review',
-            verificationProgress: {
-              mobileVerified: true,
-              emailVerified: true,
-              businessDetails: true,
-              gstVerified: true,
-              documentsApproved: false,
-            },
-          });
-          return {
-            success: true,
-            sellerId,
-            status: 'Under Review',
-            data,
-            message: 'Your seller onboarding has been submitted for admin review.',
-          };
-        }
-      } catch (apiErr) {
-        // Handled silently
-      }
-    }
-
-    await delay(200);
-    db.updateSeller({
-      verified: false,
-      verificationStatus: 'Under Review',
-      verificationProgress: {
-        mobileVerified: true,
-        emailVerified: true,
-        businessDetails: true,
-        gstVerified: true,
-        documentsApproved: false,
-      },
-    });
-
-    return {
-      success: true,
-      sellerId: sellerId || 'seller_1',
-      isMock: true,
-      status: 'Under Review',
-      message: 'Your seller onboarding has been submitted for admin review.',
-    };
-  },
-
 
   /**
    * 6. Get seller profile by ID
@@ -917,49 +861,31 @@ export const sellerOnboardingService = {
       throw new Error('Please select a document file to upload.');
     }
 
-    const rawType = String(documentType || '').toUpperCase();
-    let apiDocType = 'PAN_CARD';
-    if (rawType.includes('AADHAAR') || rawType.includes('AADHAR')) {
-      apiDocType = 'AADHAAR_CARD';
-    } else if (rawType.includes('GST')) {
-      apiDocType = 'GST_CERTIFICATE';
-    } else if (rawType.includes('CHEQUE')) {
-      apiDocType = 'CANCELLED_CHEQUE';
-    } else if (rawType.includes('TRADE')) {
-      apiDocType = 'TRADE_LICENSE';
-    } else if (rawType.includes('FSSAI')) {
-      apiDocType = 'FSSAI_LICENSE';
-    } else {
-      apiDocType = 'PAN_CARD';
-    }
+    const apiDocType = toBackendDocumentType(documentType);
 
     let uploadFile = file;
-    const fileName = uploadFile.name || `${apiDocType.toLowerCase()}_sample.pdf`;
-    const fileSizeFormatted = uploadFile.size ? `${(uploadFile.size / 1024).toFixed(0)} KB` : '240 KB';
+    const fileName = uploadFile.name || `${apiDocType.toLowerCase()}.pdf`;
+    const fileSizeFormatted = uploadFile.size ? `${(uploadFile.size / 1024).toFixed(0)} KB` : '';
 
-    // 1. Try Backend POST /api/seller/onboarding/{cleanId}/documents (Multipart FormData)
-    if (hasValidLiveAuth()) {
-      try {
+    // 1. Live backend: POST /api/seller/onboarding/{sellerId}/documents (multipart: documentType, file)
+    if (!USE_MOCK_API) {
+      if (!(uploadFile instanceof File || uploadFile instanceof Blob)) {
+        throw new Error('Please select a valid document file (JPG, PNG or PDF) to upload.');
+      }
+      {
         const formData = new FormData();
         formData.append('documentType', apiDocType);
-        if (uploadFile instanceof File || uploadFile instanceof Blob) {
-          formData.append('file', uploadFile, fileName);
-        } else {
-          formData.append('file', new Blob(['Statutory KYC verification document content'], { type: 'text/plain' }), fileName);
-        }
+        formData.append('file', uploadFile, fileName);
 
         let response;
         try {
           response = await apiClient.post(`/api/seller/onboarding/${cleanId}/documents`, formData);
-        } catch (e) {
-          if (e?.response?.status === 404) {
-            response = await apiClient.post(`/api/sellers/onboarding/${cleanId}/documents`, formData);
-          } else {
-            throw e;
-          }
+        } catch (apiError) {
+          // Never fall back to local storage in live mode: the admin must receive the document.
+          throw new Error(extractApiErrorMessage(apiError, `Failed to upload ${apiDocType.replace(/_/g, ' ')} document.`));
         }
-        const resData = response.data?.data || response.data;
-        if (resData) {
+        const resData = response.data?.data || response.data || {};
+        {
           const normalized = normalizeDocumentItem(resData, apiDocType);
           const activePhotoUrl = explicitFileUrl || normalized.fileUrl || null;
           db.saveComplianceDocument(normalized.type, {
@@ -977,8 +903,6 @@ export const sellerOnboardingService = {
             message: response.data?.message || `${normalized.title} uploaded successfully`,
           };
         }
-      } catch (apiError) {
-        // Quiet fallback to local mock storage
       }
     }
 
@@ -1079,6 +1003,24 @@ export const sellerOnboardingService = {
     };
   },
 };
+
+/**
+ * Maps a UI document label (e.g. 'PAN', 'Aadhaar Document', 'GST Certificate') to the backend DocumentType enum:
+ * GST, GSTIN, GST_CERTIFICATE, AADHAAR, AADHAAR_CARD, PAN, PAN_CARD, COMPANY_PAN, INCORPORATION,
+ * INCORPORATION_CERTIFICATE, MSME_UDYAM, MSME, CHEQUE, TRADE_LICENSE, OTHER
+ */
+export function toBackendDocumentType(documentType) {
+  const rawType = String(documentType || '').toUpperCase();
+  if (rawType.includes('AADHAAR') || rawType.includes('AADHAR')) return 'AADHAAR_CARD';
+  if (rawType.includes('GST')) return 'GST_CERTIFICATE';
+  if (rawType.includes('COMPANY_PAN') || rawType.includes('COMPANY PAN')) return 'COMPANY_PAN';
+  if (rawType.includes('PAN')) return 'PAN_CARD';
+  if (rawType.includes('CHEQUE')) return 'CHEQUE';
+  if (rawType.includes('TRADE')) return 'TRADE_LICENSE';
+  if (rawType.includes('MSME') || rawType.includes('UDYAM')) return 'MSME_UDYAM';
+  if (rawType.includes('INCORPORATION')) return 'INCORPORATION_CERTIFICATE';
+  return 'OTHER';
+}
 
 /**
  * Clean Numeric Seller ID Resolver (converts strings like 'seller_101' -> '9')

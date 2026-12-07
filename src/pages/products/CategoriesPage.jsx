@@ -136,13 +136,20 @@ export function CategoriesPage() {
       }
 
       await queryClient.invalidateQueries({ queryKey: ['categories'] });
-      setSelectedCatId(newCat.id || newCat.categoryId);
-
-      addToast({
-        title: duplicateCategory ? 'Category Details Updated' : 'Category Ready',
-        message: `Category "${newCat.name}" is active in catalog.`,
-        type: 'success',
-      });
+      if (newCat?.pendingRequest) {
+        addToast({
+          title: 'Category Request Sent',
+          message: `"${newCat.name}" is not in the HinchMart catalog yet. A request has been sent to admin for approval.`,
+          type: 'info',
+        });
+      } else {
+        setSelectedCatId(newCat.id || newCat.categoryId);
+        addToast({
+          title: duplicateCategory ? 'Category Details Updated' : 'Category Ready',
+          message: `Category "${newCat.name}" is active in catalog.`,
+          type: 'success',
+        });
+      }
 
       // Reset form
       setCategoryTitle('');
@@ -154,7 +161,7 @@ export function CategoriesPage() {
       setIsCreateModalOpen(false);
     } catch (err) {
       console.warn('Category creation notice:', err?.response?.data || err.message);
-      let msg = err.response?.data?.message || 'Could not save category.';
+      let msg = err.response?.data?.message || err.message || 'Could not save category.';
       addToast({
         title: 'Category Notice',
         message: msg,
@@ -209,7 +216,7 @@ export function CategoriesPage() {
       setEditingCategory(null);
     } catch (err) {
       console.error('Failed to update category:', err);
-      let msg = err.response?.data?.message || 'Could not update category details.';
+      let msg = err.response?.data?.message || err.message || 'Could not update category details.';
       addToast({
         title: 'Update Failed',
         message: msg,
@@ -245,7 +252,7 @@ export function CategoriesPage() {
       setDeleteConfirmCategory(null);
     } catch (err) {
       console.error('Failed to delete category:', err);
-      const msg = err.response?.data?.message || 'Could not delete category.';
+      const msg = err.response?.data?.message || err.message || 'Could not delete category.';
       addToast({
         title: 'Delete Failed',
         message: msg,

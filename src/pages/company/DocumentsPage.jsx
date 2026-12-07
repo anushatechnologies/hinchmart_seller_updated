@@ -323,7 +323,15 @@ export function DocumentsPage() {
         ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
         : `${(file.size / 1024).toFixed(1)} KB`;
 
-      // 2. Persist to localStorage KYC photos store
+      // 2. Upload to backend first; if it fails, nothing is saved locally (the hook shows the error toast)
+      const apiDocType = key === 'GSTIN' ? 'GST' : key;
+      await uploadMandatoryDocument({
+        documentType: apiDocType,
+        file,
+        fileUrl: photoDataUrl,
+      });
+
+      // 3. Persist to localStorage KYC photos store
       if (photoDataUrl) {
         saveStoredKycPhoto(key, {
           dataUrl: photoDataUrl,
@@ -331,14 +339,6 @@ export function DocumentsPage() {
           fileSize: fileSizeFormatted,
         });
       }
-
-      // 3. Save to backend / onboarding service
-      const apiDocType = key === 'GSTIN' ? 'GST' : key;
-      await uploadMandatoryDocument({
-        documentType: apiDocType,
-        file,
-        fileUrl: photoDataUrl,
-      });
 
       // 4. Also sync with db mock documents vault
       const docCfg = REQUIRED_DOC_TYPES.find((c) => c.key === key);

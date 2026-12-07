@@ -152,6 +152,40 @@ async function getSellerProductsForCatalog(cleanId) {
   return Array.from(allMap.values());
 }
 
+/**
+ * Sellers cannot create, edit or delete global catalog entries (those endpoints are admin-only).
+ * Looks up an existing global entry by name or slug so the seller can add it to their own catalog.
+ * kind: 'categories' | 'subcategories' | 'brands'
+ */
+async function findGlobalCatalogEntry(kind, name, slug, extraParams = {}) {
+  const res = await apiClient.get(`/api/${kind}`, {
+    params: kind === 'brands' ? { search: name, limit: 100, ...extraParams } : { limit: 1000, ...extraParams },
+  });
+  const raw = res.data?.data ?? res.data;
+  const list = Array.isArray(raw) ? raw : raw?.[kind] || raw?.content || raw?.items || [];
+  const wantName = String(name || '').trim().toLowerCase();
+  const wantSlug = String(slug || '').trim().toLowerCase();
+  return (
+    list.find((e) => {
+      const n = String(e.name || e.title || e.brandName || '').trim().toLowerCase();
+      const s = String(e.slug || '').trim().toLowerCase();
+      return (wantName && n === wantName) || (wantSlug && s === wantSlug);
+    }) || null
+  );
+}
+
+/**
+ * Seller-side catalog edits only change the seller's own catalog list. Renaming a global entry is admin-only.
+ */
+function assertNoGlobalRename(existingLocal, newName, kindLabel) {
+  const oldName = String(existingLocal?.name || existingLocal?.title || existingLocal?.brandName || '').trim();
+  if (oldName && newName && oldName.toLowerCase() !== String(newName).trim().toLowerCase()) {
+    throw new Error(
+      `${kindLabel} names are managed by HinchMart admin. To add "${newName}", create it as a new ${kindLabel.toLowerCase()} (this sends a request to admin).`
+    );
+  }
+}
+
 export const categoryService = {
   /**
    * 1. GET /api/categories (Global Marketplace + Seller Categories)
@@ -661,39 +695,17 @@ export const categoryService = {
     let createdItem = null;
 
     if (!USE_MOCK_API) {
-      try {
-        const response = await apiClient.post('/api/brands', payload);
-        createdItem = response.data?.data || response.data;
-        realBrandId = Number(createdItem?.id || createdItem?.brandId);
-      } catch (apiError) {
-        if (apiError.response?.status === 409) {
-          try {
-            // Conflict resolution: Look up real existing brand ID from backend
-            const allBrandsRes = await apiClient.get('/api/brands', {
-              params: { search: payload.name, limit: 100 },
-              timeout: 4000,
-            });
-            const allBrands = Array.isArray(allBrandsRes.data)
-              ? allBrandsRes.data
-              : (allBrandsRes.data?.data || allBrandsRes.data?.brands || []);
-            const existing = allBrands.find(
-              b => (b.name || b.brandName || '').toLowerCase() === payload.name.toLowerCase() ||
-                   (b.slug || '').toLowerCase() === payload.slug.toLowerCase()
-            );
-            if (existing) {
-              realBrandId = Number(existing.id || existing.brandId);
-              createdItem = existing;
-            }
-          } catch (_) {}
-        }
-              if (!realBrandId) {
-          throw new Error(
-            apiError?.response?.data?.message ||
-              apiError?.message ||
-              'Failed to create brand on backend.'
-          );
-        }
+      // Sellers cannot create global brands (POST /api/brands is admin-only and there is no seller brand-request API).
+      // Only an existing HinchMart brand can be added to the seller's catalog.
+      const existing = await findGlobalCatalogEntry('brands', payload.name, payload.slug);
+      if (!existing) {
+        throw new Error(
+          `Brand "${payload.name}" is not in the HinchMart catalog yet. Raise a help desk ticket to ask admin to add it.`
+        );
       }
+      realBrandId = Number(existing.id || existing.brandId);
+      createdItem = existing;
+      payload.status = 'Active';
     }
 
     const finalId = realBrandId || Number(createdItem?.id || createdItem?.brandId) || (Math.floor(Date.now() % 1000000) + 3000);
@@ -737,36 +749,16 @@ export const categoryService = {
     let createdItem = null;
 
     if (!USE_MOCK_API) {
-      try {
-        const response = await apiClient.post('/api/categories', payload);
-        createdItem = response.data?.data || response.data;
-        realCatId = Number(createdItem?.id || createdItem?.categoryId);
-      } catch (apiError) {
-        if (apiError.response?.status === 409) {
-          try {
-            // Conflict resolution: Look up real existing category ID from backend
-            const allCatsRes = await apiClient.get('/api/categories', { params: { limit: 1000 } });
-            const allCats = Array.isArray(allCatsRes.data)
-              ? allCatsRes.data
-              : (allCatsRes.data?.data || allCatsRes.data?.categories || []);
-            const existing = allCats.find(
-              c => (c.name || c.title || '').toLowerCase() === payload.name.toLowerCase() ||
-                   (c.slug || '').toLowerCase() === payload.slug.toLowerCase()
-            );
-            if (existing) {
-              realCatId = Number(existing.id || existing.categoryId);
-              createdItem = existing;
-            }
-          } catch (_) {}
-        }
-              if (!realCatId) {
-          throw new Error(
-            apiError?.response?.data?.message ||
-              apiError?.message ||
-              'Failed to create category on backend.'
-          );
-        }
+      // Sellers cannot create global categories (POST /api/categories is admin-only).
+      // Existing category -> add it to the seller's catalog. New category -> seller category request for admin approval.
+      const existing = await findGlobalCatalogEntry('categories', payload.name, payload.slug);
+      if (!existing) {
+        const request = await this.submitCategoryRequest({ name: payload.name, description: payload.description });
+        return { pendingRequest: true, name: payload.name, request };
       }
+      realCatId = Number(existing.id || existing.categoryId);
+      createdItem = existing;
+      payload.status = 'Active';
     }
 
     const finalId = realCatId || Number(createdItem?.id || createdItem?.categoryId) || (Math.floor(Date.now() % 1000000) + 1000);
@@ -816,36 +808,20 @@ export const categoryService = {
     let createdItem = null;
 
     if (!USE_MOCK_API) {
-      try {
-        const response = await apiClient.post('/api/subcategories', payload);
-        createdItem = response.data?.data || response.data;
-        realSubId = Number(createdItem?.id || createdItem?.subcategoryId);
-      } catch (apiError) {
-        if (apiError.response?.status === 409) {
-          try {
-            // Conflict resolution: Look up real existing subcategory ID from backend
-            const allSubsRes = await apiClient.get('/api/subcategories', { params: { limit: 1000 } });
-            const allSubs = Array.isArray(allSubsRes.data)
-              ? allSubsRes.data
-              : (allSubsRes.data?.data || allSubsRes.data?.subcategories || []);
-            const existing = allSubs.find(
-              s => (s.name || s.title || '').toLowerCase() === payload.name.toLowerCase() ||
-                   (s.slug || '').toLowerCase() === payload.slug.toLowerCase()
-            );
-            if (existing) {
-              realSubId = Number(existing.id || existing.subcategoryId);
-              createdItem = existing;
-            }
-          } catch (_) {}
-        }
-              if (!realSubId) {
-          throw new Error(
-            apiError?.response?.data?.message ||
-              apiError?.message ||
-              'Failed to create subcategory on backend.'
-          );
-        }
+      // Sellers cannot create global subcategories (POST /api/subcategories is admin-only).
+      // Existing subcategory -> add it to the seller's catalog. New one -> category request under its parent category.
+      const existing = await findGlobalCatalogEntry('subcategories', payload.name, payload.slug);
+      if (!existing) {
+        const request = await this.submitCategoryRequest({
+          name: payload.name,
+          parentCategoryId: Number(subData.categoryId) || null,
+          description: subData.description || '',
+        });
+        return { pendingRequest: true, name: payload.name, request };
       }
+      realSubId = Number(existing.id || existing.subcategoryId);
+      createdItem = existing;
+      payload.status = 'Active';
     }
 
     const finalId = realSubId || Number(createdItem?.id || createdItem?.subcategoryId) || (Math.floor(Date.now() % 1000000) + 2000);
@@ -881,13 +857,12 @@ export const categoryService = {
     };
 
     if (!USE_MOCK_API) {
-      try {
-        const response = await apiClient.put(`/api/categories/${id}`, payload);
-        const data = response.data?.data || response.data;
-        if (data) return normalizeCategory(data);
-      } catch (apiError) {
-        throw new Error(apiError?.response?.data?.message || apiError?.message || 'Failed to update category.');
-      }
+      // PUT /api/categories/{id} is admin-only: only the seller's own catalog entry is updated.
+      const cleanSeller = sellerId.replace(/^seller_/, '');
+      const existingLocal = (db.getSellerCategories(cleanSeller) || []).find(
+        (c) => String(c.id ?? c.categoryId) === String(id)
+      );
+      assertNoGlobalRename(existingLocal, payload.name, 'Category');
     }
 
     const localUpdated = db.updateSellerCategory(sellerId, id, payload);
@@ -904,16 +879,7 @@ export const categoryService = {
     const rawSellerId = storedSellerId || currentAuth?.user?.sellerId || currentAuth?.user?.id || currentSeller?.sellerId || currentSeller?.id || '';
     const cleanId = String(rawSellerId).replace(/^seller_/, '');
 
-    if (!USE_MOCK_API) {
-      try {
-        await apiClient.delete(`/api/categories/${id}`);
-      } catch (apiError) {
-        if (apiError?.response?.status !== 404) {
-          throw new Error(apiError?.response?.data?.message || apiError?.message || 'Failed to delete category.');
-        }
-      }
-    }
-
+    // DELETE /api/categories/{id} is admin-only: removing only takes it out of the seller's own catalog.
     db.deleteSellerCategory(cleanId, id);
     return true;
   },
@@ -941,13 +907,11 @@ export const categoryService = {
     };
 
     if (!USE_MOCK_API) {
-      try {
-        const response = await apiClient.put(`/api/subcategories/${id}`, payload);
-        const data = response.data?.data || response.data;
-        if (data) return normalizeSubcategory(data);
-      } catch (apiError) {
-        throw new Error(apiError?.response?.data?.message || apiError?.message || 'Failed to update subcategory.');
-      }
+      // PUT /api/subcategories/{id} is admin-only: only the seller's own catalog entry is updated.
+      const existingLocal = (db.getSellerSubcategories(cleanId) || []).find(
+        (s) => String(s.id ?? s.subcategoryId) === String(id)
+      );
+      assertNoGlobalRename(existingLocal, payload.name, 'Subcategory');
     }
 
     const localUpdated = db.updateSellerSubcategory(cleanId, id, payload);
@@ -964,16 +928,7 @@ export const categoryService = {
     const rawSellerId = storedSellerId || currentAuth?.user?.sellerId || currentAuth?.user?.id || currentSeller?.sellerId || currentSeller?.id || '';
     const cleanId = String(rawSellerId).replace(/^seller_/, '');
 
-    if (!USE_MOCK_API) {
-      try {
-        await apiClient.delete(`/api/subcategories/${id}`);
-      } catch (apiError) {
-        if (apiError?.response?.status !== 404) {
-          throw new Error(apiError?.response?.data?.message || apiError?.message || 'Failed to delete subcategory.');
-        }
-      }
-    }
-
+    // DELETE /api/subcategories/{id} is admin-only: removing only takes it out of the seller's own catalog.
     db.deleteSellerSubcategory(cleanId, id);
     return true;
   },
@@ -1003,13 +958,11 @@ export const categoryService = {
     };
 
     if (!USE_MOCK_API) {
-      try {
-        const response = await apiClient.put(`/api/brands/${id}`, payload);
-        const data = response.data?.data || response.data;
-        if (data) return normalizeBrand(data);
-      } catch (apiError) {
-        throw new Error(apiError?.response?.data?.message || apiError?.message || 'Failed to update brand.');
-      }
+      // PUT /api/brands/{id} is admin-only: only the seller's own catalog entry is updated.
+      const existingLocal = (db.getSellerBrands(cleanId) || []).find(
+        (b) => String(b.id ?? b.brandId) === String(id)
+      );
+      assertNoGlobalRename(existingLocal, payload.name, 'Brand');
     }
 
     const localUpdated = db.updateSellerBrand(cleanId, id, payload);
@@ -1026,16 +979,7 @@ export const categoryService = {
     const rawSellerId = storedSellerId || currentAuth?.user?.sellerId || currentAuth?.user?.id || currentSeller?.sellerId || currentSeller?.id || '';
     const cleanId = String(rawSellerId).replace(/^seller_/, '');
 
-    if (!USE_MOCK_API) {
-      try {
-        await apiClient.delete(`/api/brands/${id}`);
-      } catch (apiError) {
-        if (apiError?.response?.status !== 404) {
-          throw new Error(apiError?.response?.data?.message || apiError?.message || 'Failed to delete brand.');
-        }
-      }
-    }
-
+    // DELETE /api/brands/{id} is admin-only: removing only takes it out of the seller's own catalog.
     db.deleteSellerBrand(cleanId, id);
     return true;
   },
@@ -1044,12 +988,11 @@ export const categoryService = {
    * 15. POST /api/seller/category-requests (Submit Official Category Request to Admin)
    */
   async submitCategoryRequest(requestData) {
-    const catName = requestData.categoryName || requestData.name || '';
+    const catName = String(requestData.categoryName || requestData.name || '').trim();
+    // Matches CategoryRequest DTO: { name (required), parentCategoryId, description }
     const payload = {
       name: catName,
-      slug: requestData.slug || catName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
-      imageUrl: requestData.imageUrl || null,
-      categoryName: catName,
+      parentCategoryId: Number(requestData.parentCategoryId) || null,
       description: requestData.description || '',
     };
 

@@ -327,21 +327,9 @@ export function OrderDetailPage() {
             </Button>
           )}
 
-          {/* Processing State */}
-          {order.orderStatus === 'Processing' && (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => handleAdvanceStatus('Ready for Dispatch', 'Materials packaged & staged at loading bay.')}
-              isLoading={isUpdating}
-              leftIcon={Package}
-            >
-              Mark Packed & Ready
-            </Button>
-          )}
-
-          {/* Packed / Ready State */}
-          {['Ready for Dispatch', 'Packed / Ready', 'Packed'].includes(order.orderStatus) && (
+          {/* Processing / Packed State: backend lifecycle is CONFIRMED -> PROCESSING -> DISPATCHED
+              (there is no separate "packed" status on the server, so dispatch directly from Processing) */}
+          {['Processing', 'Ready for Dispatch', 'Packed / Ready', 'Packed'].includes(order.orderStatus) && (
             <Button
               variant="primary"
               size="sm"

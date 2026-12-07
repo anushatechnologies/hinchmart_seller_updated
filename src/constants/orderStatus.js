@@ -131,7 +131,7 @@ export const ALLOWED_TRANSITIONS = {
   Placed: ['Confirmed', 'Cancelled'],
   Pending: ['Confirmed', 'Cancelled'],
   Confirmed: ['Processing', 'Cancelled'],
-  Processing: ['Packed / Ready', 'Ready for Dispatch', 'Cancelled'],
+  Processing: ['Dispatched', 'Packed / Ready', 'Ready for Dispatch', 'Cancelled'],
   'Ready for Dispatch': ['Dispatched', 'Cancelled'],
   'Packed / Ready': ['Dispatched', 'Cancelled'],
   Dispatched: ['In Transit'],

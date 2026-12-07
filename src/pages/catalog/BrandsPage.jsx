@@ -213,7 +213,7 @@ export function BrandsPage() {
       setIsAddModalOpen(false);
     } catch (err) {
       console.warn('Brand creation notice:', err?.response?.data || err.message);
-      let msg = err.response?.data?.message || 'Could not save brand. Please try again.';
+      let msg = err.response?.data?.message || err.message || 'Could not save brand. Please try again.';
       addToast({
         title: 'Brand Notice',
         message: msg,
@@ -276,7 +276,7 @@ export function BrandsPage() {
       setEditingBrand(null);
     } catch (err) {
       console.error('Failed to update brand:', err);
-      let msg = err.response?.data?.message || 'Could not update brand details.';
+      let msg = err.response?.data?.message || err.message || 'Could not update brand details.';
       addToast({
         title: 'Update Failed',
         message: msg,
@@ -308,7 +308,7 @@ export function BrandsPage() {
       setDeleteConfirmBrand(null);
     } catch (err) {
       console.error('Failed to delete brand:', err);
-      const msg = err.response?.data?.message || 'Could not delete brand.';
+      const msg = err.response?.data?.message || err.message || 'Could not delete brand.';
       addToast({
         title: 'Delete Failed',
         message: msg,

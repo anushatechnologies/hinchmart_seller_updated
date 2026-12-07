@@ -244,12 +244,12 @@ export const sellerService = {
   },
 
   async submitForVerification(sellerId) {
-    if (sellerId && hasValidLiveAuth()) {
-      try {
-        return await sellerOnboardingService.finalSubmit(sellerId);
-      } catch (err) {
-        console.warn('Fallback to local verification submission:', err.message);
+    if (!USE_MOCK_API) {
+      if (!sellerId) {
+        throw new Error('Seller ID missing. Please complete seller onboarding first.');
       }
+      // Never fake a local "Under Review" state in live mode: the admin must actually receive the submission.
+      return sellerOnboardingService.finalSubmit(sellerId);
     }
     await delay(400);
     return db.updateSeller({

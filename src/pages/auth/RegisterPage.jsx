@@ -94,6 +94,25 @@ const INDIAN_STATES = [
   'Delhi NCR',
 ];
 
+/**
+ * Returns an uploadable File/Blob for a KYC image field. The field may hold a File directly,
+ * an object with { file }, or only a saved data URL (e.g. after a page refresh).
+ */
+async function resolveKycUploadFile(image, fallbackName) {
+  if (!image) return null;
+  if (image instanceof File || image instanceof Blob) return image;
+  if (image.file instanceof File || image.file instanceof Blob) return image.file;
+  const dataUrl = image.dataUrl || (String(image.previewUrl || '').startsWith('data:') ? image.previewUrl : null);
+  if (!dataUrl) return null;
+  try {
+    const blob = await (await fetch(dataUrl)).blob();
+    const ext = blob.type === 'application/pdf' ? 'pdf' : blob.type === 'image/png' ? 'png' : 'jpg';
+    return new File([blob], image.name || `${fallbackName}.${ext}`, { type: blob.type || 'image/jpeg' });
+  } catch (_) {
+    return null;
+  }
+}
+
 export function RegisterPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -107,6 +126,8 @@ export function RegisterPage() {
   const [sellerId, setSellerId] = useState(onboardingSellerId || '');
   const [stepLoading, setStepLoading] = useState(null);
   const [onboardingSummary, setOnboardingSummary] = useState(null);
+  // KYC documents already accepted by the backend in this session (skipped if final submit is retried)
+  const uploadedKycDocsRef = useRef(new Set());
 
   // Redirection guard: If seller already completed registration or is approved, route appropriately
   // Never interrupt an active multi-step registration started in this tab
@@ -814,10 +835,12 @@ export function RegisterPage() {
 
     setStepLoading(2);
     try {
-      const cleanMobile = String(formData.mobileNumber).replace(/\D/g, '').slice(-10);
-      const activeSellerId = sellerId || onboardingSellerId || (cleanMobile ? cleanMobile : 1);
+      const activeSellerId = sellerId || onboardingSellerId;
+      if (!activeSellerId) {
+        throw new Error('Seller ID missing. Please complete Step 1 (Personal & KYC) first.');
+      }
 
-      // Always save to local database immediately so entered data is safe
+      // Keep a local draft so entered data survives a page refresh
       db.updateSeller({
         companyName: formData.companyName,
         businessType: formData.businessType,
@@ -833,22 +856,18 @@ export function RegisterPage() {
         },
       });
 
-      // Best-effort live backend sync (will not block wizard progression on auth/network mismatch)
-      try {
-        await sellerOnboardingService.submitBusinessDetails(activeSellerId, {
-          companyName: formData.companyName,
-          businessType: formData.businessType,
-          gstin: formData.gstin,
-          businessAddress: formData.businessAddress,
-          state: formData.state,
-          city: formData.city,
-          pincode: formData.pincode,
-          email: formData.email,
-          mobileNumber: formData.mobileNumber,
-        });
-      } catch (syncErr) {
-        console.warn('Step 2 server sync notice (saved to local state):', syncErr.message);
-      }
+      // POST /api/seller/onboarding/{sellerId}/step2-business — must succeed before moving on
+      await sellerOnboardingService.submitBusinessDetails(activeSellerId, {
+        companyName: formData.companyName,
+        businessType: formData.businessType,
+        gstin: formData.gstin,
+        businessAddress: formData.businessAddress,
+        state: formData.state,
+        city: formData.city,
+        pincode: formData.pincode,
+        email: formData.email,
+        mobileNumber: formData.mobileNumber,
+      });
 
       setCurrentStep(3);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -884,7 +903,10 @@ export function RegisterPage() {
         .trim() || 'State Bank of India';
       const rawType = String(formData.accountType || 'CURRENT').toUpperCase();
       const cleanAccountType = rawType.includes('SAVING') ? 'SAVINGS' : 'CURRENT';
-      const activeSellerId = sellerId || onboardingSellerId || (cleanMobile ? cleanMobile : 1);
+      const activeSellerId = sellerId || onboardingSellerId;
+      if (!activeSellerId) {
+        throw new Error('Seller ID missing. Please complete Step 1 (Personal & KYC) first.');
+      }
 
       db.updateSeller({
         bankDetails: {
@@ -898,22 +920,24 @@ export function RegisterPage() {
         },
       });
 
-      try {
-        await sellerOnboardingService.submitBankDetails(activeSellerId, {
-          bankName: cleanBankName,
-          accountHolderName: formData.accountHolderName,
-          accountNumber: formData.accountNumber,
-          confirmAccountNumber: formData.confirmAccountNumber,
-          ifscCode: formData.ifscCode,
-          accountType: cleanAccountType,
-        });
+      // POST /api/seller/onboarding/{sellerId}/step3-bank — must succeed before moving on
+      await sellerOnboardingService.submitBankDetails(activeSellerId, {
+        bankName: cleanBankName,
+        accountHolderName: formData.accountHolderName,
+        accountNumber: formData.accountNumber,
+        confirmAccountNumber: formData.confirmAccountNumber,
+        ifscCode: formData.ifscCode,
+        accountType: cleanAccountType,
+      });
 
+      // Review-screen data is best effort: a failed summary fetch must not block the wizard
+      try {
         const summaryRes = await sellerOnboardingService.getOnboardingSummary(activeSellerId);
         if (summaryRes?.data) {
           setOnboardingSummary(summaryRes.data);
         }
       } catch (err) {
-        console.warn('Step 3 server sync notice (saved to local state):', err.message);
+        console.warn('Onboarding summary notice:', err.message);
       }
 
       setCurrentStep(4);
@@ -949,7 +973,10 @@ export function RegisterPage() {
     setStepLoading(4);
     try {
       const cleanMobile = String(formData.mobileNumber).replace(/\D/g, '').slice(-10);
-      const activeSellerId = sellerId || onboardingSellerId || (cleanMobile ? cleanMobile : 1);
+      const activeSellerId = sellerId || onboardingSellerId;
+      if (!activeSellerId) {
+        throw new Error('Seller ID missing. Please complete Step 1 (Personal & KYC) first.');
+      }
 
       // Attempt to ensure current Firebase token is synchronized if available
       try {
@@ -962,76 +989,45 @@ export function RegisterPage() {
         console.warn('Firebase token sync in finalSubmit notice:', tokenSyncErr.message);
       }
 
-      // Submit for admin review: POST /api/seller/onboarding/{sellerId}/final-submit
-      try {
-        if (activeSellerId) {
-          await sellerOnboardingService.finalSubmit(activeSellerId, {
-            termsAgreed: formData.termsAgreed,
-            submissionTimestamp: new Date().toISOString(),
-          });
+      // 1. Upload KYC documents BEFORE final submit, so admin review sees them.
+      //    Each upload must succeed; already-uploaded documents are skipped when the seller retries.
+      const kycDocs = [
+        { key: 'PAN', label: 'PAN Document', image: formData.panCardImage, number: formData.panCardNumber },
+        { key: 'AADHAAR', label: 'Aadhaar Document', image: formData.aadhaarCardImage, number: formData.aadhaarNumber },
+        { key: 'GST', label: 'GST Certificate', image: formData.gstCertificateImage, number: formData.gstin },
+      ];
+      for (const doc of kycDocs) {
+        if (!doc.image || uploadedKycDocsRef.current.has(doc.key)) continue;
+        const uploadFile = await resolveKycUploadFile(doc.image, `${doc.key.toLowerCase()}_document`);
+        if (!uploadFile) {
+          throw new Error(`Please re-select your ${doc.label} file before submitting.`);
         }
-      } catch (finalSubmitErr) {
-        console.warn('finalSubmit notice (continuing to success step):', finalSubmitErr.message);
+        try {
+          await sellerOnboardingService.uploadMandatoryDocument(
+            activeSellerId,
+            doc.key,
+            uploadFile,
+            doc.image?.dataUrl || null
+          );
+        } catch (uploadErr) {
+          throw new Error(`${doc.label} upload failed: ${uploadErr.message}`);
+        }
+        uploadedKycDocsRef.current.add(doc.key);
+        db.saveComplianceDocument(doc.label, {
+          documentNumber: doc.number,
+          fileName: doc.image?.name || uploadFile.name,
+          fileSize: doc.image?.size || uploadFile.size,
+          fileUrl: doc.image?.dataUrl || doc.image?.previewUrl || null,
+          photoUrl: doc.image?.dataUrl || doc.image?.previewUrl || null,
+          status: 'Pending',
+        });
       }
 
-      // Save compliance documents into db vault and sync with backend
-      if (formData.panCardImage) {
-        db.saveComplianceDocument('PAN Document', {
-          documentNumber: formData.panCardNumber,
-          file: formData.panCardImage?.file,
-          fileName: formData.panCardImage?.name,
-          fileSize: formData.panCardImage?.size,
-          fileUrl: formData.panCardImage?.dataUrl || formData.panCardImage?.previewUrl || null,
-          photoUrl: formData.panCardImage?.dataUrl || formData.panCardImage?.previewUrl || null,
-          status: 'Pending',
-        });
-        if (formData.panCardImage?.file && activeSellerId) {
-          sellerOnboardingService.uploadMandatoryDocument(
-            activeSellerId,
-            'PAN',
-            formData.panCardImage.file,
-            formData.panCardImage.dataUrl
-          ).catch(() => {});
-        }
-      }
-      if (formData.aadhaarCardImage) {
-        db.saveComplianceDocument('Aadhaar Document', {
-          documentNumber: formData.aadhaarNumber,
-          file: formData.aadhaarCardImage?.file,
-          fileName: formData.aadhaarCardImage?.name,
-          fileSize: formData.aadhaarCardImage?.size,
-          fileUrl: formData.aadhaarCardImage?.dataUrl || formData.aadhaarCardImage?.previewUrl || null,
-          photoUrl: formData.aadhaarCardImage?.dataUrl || formData.aadhaarCardImage?.previewUrl || null,
-          status: 'Pending',
-        });
-        if (formData.aadhaarCardImage?.file && activeSellerId) {
-          sellerOnboardingService.uploadMandatoryDocument(
-            activeSellerId,
-            'AADHAAR',
-            formData.aadhaarCardImage.file,
-            formData.aadhaarCardImage.dataUrl
-          ).catch(() => {});
-        }
-      }
-      if (formData.gstCertificateImage) {
-        db.saveComplianceDocument('GST Certificate', {
-          documentNumber: formData.gstin,
-          file: formData.gstCertificateImage?.file,
-          fileName: formData.gstCertificateImage?.name,
-          fileSize: formData.gstCertificateImage?.size,
-          fileUrl: formData.gstCertificateImage?.dataUrl || formData.gstCertificateImage?.previewUrl || null,
-          photoUrl: formData.gstCertificateImage?.dataUrl || formData.gstCertificateImage?.previewUrl || null,
-          status: 'Pending',
-        });
-        if (formData.gstCertificateImage?.file && activeSellerId) {
-          sellerOnboardingService.uploadMandatoryDocument(
-            activeSellerId,
-            'GST',
-            formData.gstCertificateImage.file,
-            formData.gstCertificateImage.dataUrl
-          ).catch(() => {});
-        }
-      }
+      // 2. Submit for admin review: POST /api/seller/onboarding/{sellerId}/final-submit — must succeed
+      await sellerOnboardingService.finalSubmit(activeSellerId, {
+        termsAgreed: formData.termsAgreed,
+        submissionTimestamp: new Date().toISOString(),
+      });
 
       // Establish authenticated session and persist local DB seller
       await registerSeller(formData);

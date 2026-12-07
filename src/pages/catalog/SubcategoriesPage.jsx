@@ -162,11 +162,19 @@ export function SubcategoriesPage() {
       await queryClient.invalidateQueries({ queryKey: ['allSubcategories'] });
       await queryClient.invalidateQueries({ queryKey: ['categories'] });
 
-      addToast({
-        title: duplicateSubcategory ? 'Subcategory Updated' : 'Subcategory Ready',
-        message: `Subcategory "${newSub.name}" is active under ${parentCat?.name || 'Category'}.`,
-        type: 'success',
-      });
+      if (newSub?.pendingRequest) {
+        addToast({
+          title: 'Subcategory Request Sent',
+          message: `"${newSub.name}" is not in the HinchMart catalog yet. A request has been sent to admin for approval.`,
+          type: 'info',
+        });
+      } else {
+        addToast({
+          title: duplicateSubcategory ? 'Subcategory Updated' : 'Subcategory Ready',
+          message: `Subcategory "${newSub.name}" is active under ${parentCat?.name || 'Category'}.`,
+          type: 'success',
+        });
+      }
 
       // Reset form
       setParentCategoryId('');
@@ -179,7 +187,7 @@ export function SubcategoriesPage() {
       setIsCreateModalOpen(false);
     } catch (err) {
       console.warn('Subcategory creation notice:', err?.response?.data || err.message);
-      let msg = err.response?.data?.message || 'Could not save subcategory. Please try again.';
+      let msg = err.response?.data?.message || err.message || 'Could not save subcategory. Please try again.';
       addToast({
         title: 'Subcategory Notice',
         message: msg,
@@ -238,7 +246,7 @@ export function SubcategoriesPage() {
       setEditingSubcategory(null);
     } catch (err) {
       console.error('Failed to update subcategory:', err);
-      let msg = err.response?.data?.message || 'Could not update subcategory details.';
+      let msg = err.response?.data?.message || err.message || 'Could not update subcategory details.';
       addToast({
         title: 'Update Failed',
         message: msg,
@@ -268,7 +276,7 @@ export function SubcategoriesPage() {
       setDeleteConfirmSubcategory(null);
     } catch (err) {
       console.error('Failed to delete subcategory:', err);
-      const msg = err.response?.data?.message || 'Could not delete subcategory.';
+      const msg = err.response?.data?.message || err.message || 'Could not delete subcategory.';
       addToast({
         title: 'Delete Failed',
         message: msg,

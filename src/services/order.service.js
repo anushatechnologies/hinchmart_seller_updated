@@ -39,7 +39,7 @@ export function normalizeOrderStatus(rawStatus) {
   if (s === 'PROCESSING') return 'Processing';
   if (s === 'PACKED / READY' || s === 'PACKED' || s === 'READY FOR DISPATCH') return 'Packed / Ready';
   if (s === 'DISPATCHED') return 'Dispatched';
-  if (s === 'IN TRANSIT' || s === 'IN-TRANSIT') return 'In Transit';
+  if (s === 'IN TRANSIT' || s === 'IN-TRANSIT' || s === 'IN_TRANSIT') return 'In Transit';
   if (s === 'DELIVERED') return 'Delivered';
   if (s === 'COMPLETED') return 'Completed';
   if (s === 'CANCELLED') return 'Cancelled';
@@ -393,61 +393,33 @@ export const orderService = {
       podDetails,
     };
 
+    if (backendStatus === 'CANCELLED') {
+      // The status endpoint rejects cancellation with 409; refund, stock, payout and HinchExpress
+      // events only run through POST /api/orders/{id}/cancel.
+      return this.cancelOrder(id, notes);
+    }
+
     if (!USE_MOCK_API) {
-      let lastForbiddenErr = null;
-
-      if (canAccessSellerApi('/api/seller/orders')) {
-        try {
-          const response = await apiClient.patch(`/api/seller/orders/${id}/status`, payload);
-          const data = response.data?.data || response.data;
-          if (data) {
-            try { db.updateOrderStatus(id, status, notes, dispatchDetails, podDetails); } catch (_) {}
-            return normalizeOrder(data);
-          }
-        } catch (err1) {
-          if (err1?.response?.status === 403) {
-            lastForbiddenErr = err1;
-          } else {
-            try {
-              const response = await apiClient.put(`/api/seller/orders/${id}/status`, payload);
-              const data = response.data?.data || response.data;
-              if (data) {
-                try { db.updateOrderStatus(id, status, notes, dispatchDetails, podDetails); } catch (_) {}
-                return normalizeOrder(data);
-              }
-            } catch (err2) {
-              if (err2?.response?.status === 403) {
-                lastForbiddenErr = err2;
-              }
-            }
-          }
-        }
+      // Single source of truth: PATCH /api/seller/orders/{id}/status.
+      // No fallbacks: a 400/403/409 from the backend is the real answer and must reach the seller.
+      let response;
+      try {
+        response = await apiClient.patch(`/api/seller/orders/${id}/status`, payload);
+      } catch (err) {
+        throw new Error(
+          err?.response?.data?.message ||
+            (err?.response?.status === 403
+              ? 'Access denied: this order does not contain your items.'
+              : err?.response?.status === 409
+                ? `This order cannot move to ${backendStatus} from its current status.`
+                : err?.message || 'Failed to update order status.')
+        );
       }
-
-      // Live Spring endpoint supports PUT /api/orders/{id}/status (PATCH returns 405)
-      if (canAccessSellerApi('/api/orders')) {
-        try {
-          const response = await apiClient.put(`/api/orders/${id}/status`, payload);
-          const data = response.data?.data || response.data;
-          if (data) {
-            try { db.updateOrderStatus(id, status, notes, dispatchDetails, podDetails); } catch (_) {}
-            return normalizeOrder(data);
-          }
-        } catch (err3) {
-          if (err3?.response?.status === 403) {
-            lastForbiddenErr = err3;
-          } else {
-            console.warn('Update order status notice:', err3?.response?.data?.message || err3?.message);
-          }
-        }
-      }
-
-      if (lastForbiddenErr) {
-        const errMsg =
-          lastForbiddenErr.response?.data?.message ||
-          'Access denied: You do not have permission to perform this status update.';
-        throw new Error(errMsg);
-      }
+      const data = response.data?.data || response.data;
+      try { db.updateOrderStatus(id, status, notes, dispatchDetails, podDetails); } catch (_) {}
+      return data && typeof data === 'object' && (data.id || data.orderNumber)
+        ? normalizeOrder(data)
+        : this.getOrderById(id);
     }
     await delay(250);
     const currentOrder = db.getOrderById(id);
@@ -461,6 +433,34 @@ export const orderService = {
     }
 
     return db.updateOrderStatus(id, status, notes, dispatchDetails, podDetails);
+  },
+
+  /**
+   * Cancel / reject an order
+   * POST /api/orders/{id}/cancel — the only path that triggers refund, stock release, payout and HinchExpress events.
+   */
+  async cancelOrder(id, reason) {
+    if (!USE_MOCK_API) {
+      try {
+        await apiClient.post(`/api/orders/${id}/cancel`, {
+          reason: reason || 'Cancelled by seller',
+        });
+      } catch (err) {
+        throw new Error(
+          err?.response?.data?.message ||
+            (err?.response?.status === 403
+              ? 'Access denied: you cannot cancel this order.'
+              : err?.response?.status === 409
+                ? 'This order can no longer be cancelled.'
+                : err?.message || 'Failed to cancel order.')
+        );
+      }
+      try { db.updateOrderStatus(id, 'Cancelled', reason); } catch (_) {}
+      return this.getOrderById(id);
+    }
+
+    await delay(250);
+    return db.updateOrderStatus(id, 'Cancelled', reason);
   },
 
   /**
