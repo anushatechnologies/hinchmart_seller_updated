@@ -189,12 +189,21 @@ async function exchangeFirebaseTokenForBackendToken(firebaseToken, profile = {})
     }
     return { accessToken, data: data || null };
   } catch (err) {
-    if (err?.response?.status !== 409) {
+    const status = err?.response?.status;
+    if (status !== 409) {
       console.warn('Backend /api/auth/sync exchange failed:', err?.response?.data?.message || err.message);
     }
-    return { accessToken: null, data: null };
+    const retryAfterSec = Number(err?.response?.headers?.['retry-after']);
+    return { accessToken: null, data: null, status, retryAfterMs: retryAfterSec > 0 ? retryAfterSec * 1000 : 0 };
   }
 }
+
+// Throttling for POST /api/auth/sync so failed requests can never turn into a sync storm.
+const SYNC_REUSE_MS = 15000; // a sync result this recent is reused instead of calling the backend again
+const SYNC_FAILURE_COOLDOWN_MS = 10000; // after a failed sync, wait before trying again
+const SYNC_RATE_LIMIT_COOLDOWN_MS = 60000; // after a 429, wait (or honour Retry-After)
+let lastSync = { uid: null, at: 0, result: null };
+let syncBlockedUntil = 0;
 
 /**
  * Deduplicated backend session sync via POST /api/auth/sync.
@@ -203,8 +212,18 @@ async function exchangeFirebaseTokenForBackendToken(firebaseToken, profile = {})
 export async function syncBackendSession(profile = {}, { forceRefresh = false } = {}) {
   if (USE_MOCK_API) return null;
 
-  if (forceRefresh) {
-    clearStoredBackendTokens();
+  const currentUid = auth?.currentUser?.uid || null;
+  const now = Date.now();
+
+  // Reuse a very recent successful sync for the same user, even for "forced" refreshes:
+  // many requests failing with 401 at once must not each trigger their own sync.
+  if (lastSync.result && lastSync.uid === currentUid && now - lastSync.at < SYNC_REUSE_MS) {
+    return lastSync.result;
+  }
+
+  // Back off after failures (especially 429 Too Many Requests) instead of hammering the backend.
+  if (now < syncBlockedUntil) {
+    return null;
   }
 
   if (activeSyncPromise) {
@@ -229,25 +248,41 @@ export async function syncBackendSession(profile = {}, { forceRefresh = false } 
         } catch (_) {}
       }
 
+      // getIdToken() already refreshes an expired Firebase token. Forcing a refresh here would fire
+      // onIdTokenChanged, which itself triggers another sync — a feedback loop.
       if (user && typeof user.getIdToken === 'function') {
-        fbToken = await user.getIdToken(forceRefresh);
+        fbToken = await user.getIdToken();
       }
 
       if (fbToken) {
+        if (forceRefresh) clearStoredBackendTokens();
         const result = await exchangeFirebaseTokenForBackendToken(fbToken, {
           email: profile.email || user?.email,
           name: profile.name || user?.displayName,
           phone: profile.phone || user?.phoneNumber,
         });
+        let session = null;
         if (result?.data) {
-          return {
+          session = {
             ...result.data,
             accessToken: result.accessToken || result.data.accessToken || result.data.token || null,
           };
+        } else if (result?.accessToken) {
+          session = { accessToken: result.accessToken };
         }
-        if (result?.accessToken) {
-          return { accessToken: result.accessToken };
+
+        if (session) {
+          lastSync = { uid: user?.uid || null, at: Date.now(), result: session };
+          syncBlockedUntil = 0;
+        } else {
+          lastSync = { uid: null, at: 0, result: null };
+          syncBlockedUntil =
+            Date.now() +
+            (result?.status === 429
+              ? Math.max(result.retryAfterMs || 0, SYNC_RATE_LIMIT_COOLDOWN_MS)
+              : SYNC_FAILURE_COOLDOWN_MS);
         }
+        return session;
       }
 
       return null;
@@ -269,10 +304,9 @@ export async function resolveLiveBackendToken(forceRefresh = false) {
   if (!forceRefresh) {
     const cached = getStoredBackendToken();
     if (cached) return cached;
-  } else {
-    clearStoredBackendTokens();
   }
 
+  // syncBackendSession clears stale tokens itself, only when it actually re-exchanges.
   const session = await syncBackendSession({}, { forceRefresh });
   if (session?.accessToken) return session.accessToken;
   return forceRefresh ? null : getStoredBackendToken();

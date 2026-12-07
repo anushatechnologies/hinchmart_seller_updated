@@ -280,10 +280,10 @@ export function PendingApprovalPage() {
     // Check approval status immediately on load
     checkStatus(false);
 
-    // Poll every 15 seconds so approval unlocks automatically without spamming backend endpoints
+    // Poll every 30 seconds so approval unlocks automatically without tripping the backend rate limit
     const pollInterval = setInterval(() => {
       checkStatus(false);
-    }, 15000);
+    }, 30000);
 
     const handleStorageChange = (e) => {
       if (e.key === 'seller_approved' && e.newValue === 'true') {
