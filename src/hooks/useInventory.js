@@ -47,6 +47,9 @@ export function useInventory(filters = {}) {
         type: 'success',
       });
     },
+    onError: (err) => {
+      addToast({ title: 'Warehouse Not Added', message: err.message, type: 'error' });
+    },
   });
 
   const updateWarehouseMutation = useMutation({
@@ -59,6 +62,9 @@ export function useInventory(filters = {}) {
         type: 'success',
       });
     },
+    onError: (err) => {
+      addToast({ title: 'Warehouse Not Updated', message: err.message, type: 'error' });
+    },
   });
 
   const deleteWarehouseMutation = useMutation({
@@ -70,6 +76,9 @@ export function useInventory(filters = {}) {
         message: 'Warehouse removed from system',
         type: 'info',
       });
+    },
+    onError: (err) => {
+      addToast({ title: 'Warehouse Not Removed', message: err.message, type: 'error' });
     },
   });
 

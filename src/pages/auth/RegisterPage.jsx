@@ -758,7 +758,6 @@ export function RegisterPage() {
         mobile: cleanMobile,
         email: formData.email,
         companyEmail: formData.email,
-        password: formData.password,
         pan: formData.panCardNumber,
         panNumber: formData.panCardNumber,
         panCardNumber: formData.panCardNumber,
@@ -895,13 +894,13 @@ export function RegisterPage() {
     setStepLoading(3);
     try {
       const cleanMobile = String(formData.mobileNumber).replace(/\D/g, '').slice(-10);
-      const rawBank = String(formData.bankName || 'State Bank of India');
+      const rawBank = String(formData.bankName || '');
       const cleanBankName = rawBank
         .replace(/\s*\([^)]*\)/g, '')
         .replace(/[^a-zA-Z\s]/g, ' ')
         .replace(/\s+/g, ' ')
-        .trim() || 'State Bank of India';
-      const rawType = String(formData.accountType || 'CURRENT').toUpperCase();
+        .trim();
+      const rawType = String(formData.accountType || '').toUpperCase();
       const cleanAccountType = rawType.includes('SAVING') ? 'SAVINGS' : 'CURRENT';
       const activeSellerId = sellerId || onboardingSellerId;
       if (!activeSellerId) {

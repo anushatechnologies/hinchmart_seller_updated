@@ -40,6 +40,7 @@ import { sellerProductService } from '../../services/sellerProduct.service';
 import { categoryService } from '../../services/category.service';
 import { inventoryService } from '../../services/inventory.service';
 import { uploadService } from '../../services/upload.service';
+import { USE_MOCK_API } from '../../services/apiClient';
 import { useSellerAuth } from '../../context/SellerAuthContext';
 import { useUIStore } from '../../store/uiStore';
 import { Button } from '../../components/common/Button';
@@ -81,6 +82,45 @@ export function StoreSetupPage() {
     state: '',
   });
 
+  // Pickup address & contact: what HinchMart delivery uses to collect orders (PUT /api/seller/store)
+  const [pickup, setPickup] = useState({
+    addressLine1: '',
+    addressLine2: '',
+    landmark: '',
+    city: '',
+    state: '',
+    pincode: '',
+    country: 'India',
+    latitude: '',
+    longitude: '',
+    pickupContactName: '',
+    pickupContactPhone: '',
+  });
+  const [locating, setLocating] = useState(false);
+
+  const handleUseCurrentLocation = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      addToast({ title: 'Location Unavailable', message: 'This browser cannot share location.', type: 'warning' });
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setPickup((prev) => ({
+          ...prev,
+          latitude: pos.coords.latitude.toFixed(6),
+          longitude: pos.coords.longitude.toFixed(6),
+        }));
+        setLocating(false);
+      },
+      () => {
+        setLocating(false);
+        addToast({ title: 'Location Not Shared', message: 'Allow location access, or type the coordinates.', type: 'warning' });
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
   // Connected Catalog State
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -120,6 +160,20 @@ export function StoreSetupPage() {
         establishedYear: seller?.establishedYear || new Date().getFullYear(),
         city: seller?.city || '',
         state: seller?.state || '',
+      });
+
+      setPickup({
+        addressLine1: profile?.addressLine1 || '',
+        addressLine2: profile?.addressLine2 || '',
+        landmark: profile?.landmark || '',
+        city: profile?.city || '',
+        state: profile?.state || '',
+        pincode: profile?.pincode || '',
+        country: profile?.country || 'India',
+        latitude: profile?.latitude ?? '',
+        longitude: profile?.longitude ?? '',
+        pickupContactName: profile?.pickupContactName || '',
+        pickupContactPhone: profile?.pickupContactPhone || '',
       });
 
       // Load Connected Catalog
@@ -167,14 +221,15 @@ export function StoreSetupPage() {
         db.updateSeller({ logo: url, logoUrl: url });
 
         // 3. Sync to seller store profile service in background
-        sellerService.updateStoreProfile({
+        if (!USE_MOCK_API && !/^https?:\/\//.test(url)) throw new Error("Image could not be uploaded to storage. Please try again.");
+        await sellerService.updateStoreProfile({
           name: storeData.name,
           logoUrl: url,
           bannerUrl: storeData.bannerUrl,
           description: storeData.description,
           minOrderValue: Number(storeData.minOrderValue),
           serviceRadiusKm: Number(storeData.serviceRadiusKm),
-        }).catch(() => {});
+        });
 
         addToast({ title: 'Logo Saved', message: 'Store logo updated and saved automatically.', type: 'success' });
       }
@@ -203,14 +258,15 @@ export function StoreSetupPage() {
         db.updateSeller({ banner: url, bannerUrl: url });
 
         // 3. Sync to seller store profile service in background
-        sellerService.updateStoreProfile({
+        if (!USE_MOCK_API && !/^https?:\/\//.test(url)) throw new Error("Image could not be uploaded to storage. Please try again.");
+        await sellerService.updateStoreProfile({
           name: storeData.name,
           logoUrl: storeData.logoUrl,
           bannerUrl: url,
           description: storeData.description,
           minOrderValue: Number(storeData.minOrderValue),
           serviceRadiusKm: Number(storeData.serviceRadiusKm),
-        }).catch(() => {});
+        });
 
         addToast({ title: 'Banner Saved', message: 'Store cover banner updated and saved automatically.', type: 'success' });
       }
@@ -231,6 +287,14 @@ export function StoreSetupPage() {
 
   const handleSaveStore = async (e) => {
     e.preventDefault();
+    if (pickup.pincode && !/^[1-9]\d{5}$/.test(String(pickup.pincode).trim())) {
+      addToast({ title: 'Check Pincode', message: 'Pickup pincode must be 6 digits and not start with 0.', type: 'error' });
+      return;
+    }
+    if (pickup.pickupContactPhone && !/^(?:\+91)?[6-9]\d{9}$/.test(String(pickup.pickupContactPhone).replace(/[\s-]/g, ''))) {
+      addToast({ title: 'Check Phone', message: 'Pickup contact phone must be a valid Indian mobile number.', type: 'error' });
+      return;
+    }
     setSaving(true);
     try {
       if (typeof localStorage !== 'undefined') {
@@ -247,6 +311,8 @@ export function StoreSetupPage() {
         bannerUrl: storeData.bannerUrl,
         minOrderValue: Number(storeData.minOrderValue),
         serviceRadiusKm: Number(storeData.serviceRadiusKm),
+        ...pickup,
+        pickupContactPhone: String(pickup.pickupContactPhone || '').replace(/[\s-]/g, ''),
       });
 
       db.updateSeller({
@@ -651,6 +717,71 @@ export function StoreSetupPage() {
                     </div>
                     <p className="text-[11px] text-slate-500 mt-1">Direct logistics transport dispatch radius from warehouse.</p>
                   </div>
+                </div>
+              </div>
+
+              {/* Pickup Address & Contact (used by delivery to collect orders) */}
+              <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">
+                <div className="pb-3 border-b border-slate-100">
+                  <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                    <MapPin className="w-4 h-4 text-emerald-600" />
+                    <span>Pickup Address & Contact</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Delivery partners collect your orders from this address. Keep it accurate.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {[
+                    ['addressLine1', 'Address Line 1', 'Plot / building, street', 'sm:col-span-2'],
+                    ['addressLine2', 'Address Line 2', 'Area / industrial estate', 'sm:col-span-2'],
+                    ['landmark', 'Landmark', 'Near ...', ''],
+                    ['city', 'City', 'e.g. Hyderabad', ''],
+                    ['state', 'State', 'e.g. Telangana', ''],
+                    ['pincode', 'Pincode', '6 digits', ''],
+                    ['pickupContactName', 'Pickup Contact Name', 'Person at the gate / yard', ''],
+                    ['pickupContactPhone', 'Pickup Contact Phone', '10-digit mobile', ''],
+                  ].map(([field, label, placeholder, span]) => (
+                    <div key={field} className={span}>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">{label}</label>
+                      <input
+                        type={field === 'pickupContactPhone' ? 'tel' : 'text'}
+                        inputMode={field === 'pincode' ? 'numeric' : undefined}
+                        maxLength={field === 'pincode' ? 6 : undefined}
+                        value={pickup[field]}
+                        placeholder={placeholder}
+                        onChange={(e) => setPickup({ ...pickup, [field]: e.target.value })}
+                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold focus:bg-white focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+                  {[
+                    ['latitude', 'Latitude'],
+                    ['longitude', 'Longitude'],
+                  ].map(([field, label]) => (
+                    <div key={field}>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">{label}</label>
+                      <input
+                        type="number"
+                        step="0.000001"
+                        value={pickup[field]}
+                        onChange={(e) => setPickup({ ...pickup, [field]: e.target.value })}
+                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono focus:bg-white focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={handleUseCurrentLocation}
+                    disabled={locating}
+                    className="px-3.5 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-bold hover:bg-emerald-100 disabled:opacity-60 cursor-pointer"
+                  >
+                    {locating ? 'Locating…' : 'Use my current location'}
+                  </button>
                 </div>
               </div>
             </div>

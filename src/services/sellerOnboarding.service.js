@@ -230,7 +230,8 @@ export function safeNumericSellerId(sellerId) {
   if (!isNaN(dbSellerId) && dbSellerId > 0 && dbSellerId <= 2147483647) {
     return dbSellerId;
   }
-  return 14;
+  // Never borrow another seller's id in live mode: callers must fail clearly instead
+  return USE_MOCK_API ? 14 : null;
 }
 
 /**
@@ -289,6 +290,9 @@ export const sellerOnboardingService = {
       }
     }
 
+    if (!USE_MOCK_API && !backendSellerId) {
+      throw new Error("The server did not return a seller ID for this registration. Please try again.");
+    }
     const resolvedSellerId = backendSellerId || (step1Data.sellerId && safeNumericSellerId(step1Data.sellerId)) || (Math.floor(Date.now() % 100000) + 100);
 
     if (backendSellerId && typeof localStorage !== 'undefined') {
@@ -374,6 +378,10 @@ export const sellerOnboardingService = {
     };
 
     const cleanNumericId = safeNumericSellerId(sellerId);
+
+    if (!USE_MOCK_API && !cleanNumericId) {
+      throw new Error("Seller ID missing. Please sign in again or complete Step 1 (Personal & KYC) first.");
+    }
 
     if (!USE_MOCK_API) {
       let response;
@@ -491,31 +499,38 @@ export const sellerOnboardingService = {
       .trim();
 
     const cleanNumericId = safeNumericSellerId(sellerId);
+
+    if (!USE_MOCK_API && !cleanNumericId) {
+      throw new Error("Seller ID missing. Please sign in again or complete Step 1 (Personal & KYC) first.");
+    }
     const accNum = String(step3Data.accountNumber || '').replace(/\D/g, '').trim();
     const confAccNum = String(step3Data.confirmAccountNumber || accNum).replace(/\D/g, '').trim();
     const ifsc = String(step3Data.ifscCode || step3Data.ifsc || '').toUpperCase().trim();
 
     // Clean bankName to contain only letters and spaces (stripping "(SBI)", "(HDFC)", etc.)
-    const rawBank = String(step3Data.bankName || 'State Bank of India');
+    const rawBank = String(step3Data.bankName || '');
     const cleanBankName = rawBank
       .replace(/\s*\([^)]*\)/g, '')
       .replace(/[^a-zA-Z\s]/g, ' ')
       .replace(/\s+/g, ' ')
-      .trim() || 'State Bank of India';
+      .trim();
 
-    // Normalize accountType to strictly 'SAVINGS' or 'CURRENT'
+    // Normalize accountType to strictly 'SAVINGS' or 'CURRENT'; never guess when it is missing
     const rawType = String(step3Data.accountType || '').toUpperCase();
+    if (!rawType.includes('SAVING') && !rawType.includes('CURRENT')) {
+      throw new Error('Please select the bank account type (Savings or Current).');
+    }
     const cleanAccountType = rawType.includes('SAVING') ? 'SAVINGS' : 'CURRENT';
 
     const payload = {
       bankName: cleanBankName,
-      accountHolderName: cleanAccountName || 'Authorized Signatory',
+      accountHolderName: cleanAccountName,
       accountNumber: accNum,
       confirmAccountNumber: confAccNum,
       ifscCode: ifsc,
       accountType: cleanAccountType,
-      branch: step3Data.branch || step3Data.branchName || 'Main Branch',
-      branchName: step3Data.branchName || step3Data.branch || 'Main Branch',
+      branch: step3Data.branch || step3Data.branchName || undefined,
+      branchName: step3Data.branchName || step3Data.branch || undefined,
     };
 
     if (!USE_MOCK_API) {
@@ -588,7 +603,7 @@ export const sellerOnboardingService = {
     const cleanNumericId = safeNumericSellerId(sellerId);
     const primaryUrl = `/api/seller/onboarding/${cleanNumericId}/summary`;
     const fallbackUrl = `/api/sellers/onboarding/${cleanNumericId}/summary`;
-    if (!USE_MOCK_API && hasValidLiveAuth() && (canAccessSellerApi(primaryUrl) || canAccessSellerApi(fallbackUrl))) {
+    if (!USE_MOCK_API && cleanNumericId && hasValidLiveAuth() && (canAccessSellerApi(primaryUrl) || canAccessSellerApi(fallbackUrl))) {
       try {
         let response = null;
         if (canAccessSellerApi(primaryUrl)) {
@@ -703,6 +718,7 @@ export const sellerOnboardingService = {
           ifsc: bankSrc.ifsc || bankSrc.ifscCode || raw.ifscCode || raw.ifsc || '',
           accountName: bankSrc.accountName || bankSrc.accountHolderName || raw.accountHolderName || raw.accountName || '',
           branch: bankSrc.branch || raw.branch || '',
+          accountType: bankSrc.accountType || raw.accountType || '',
         },
       };
 
@@ -868,6 +884,9 @@ export const sellerOnboardingService = {
     const fileSizeFormatted = uploadFile.size ? `${(uploadFile.size / 1024).toFixed(0)} KB` : '';
 
     // 1. Live backend: POST /api/seller/onboarding/{sellerId}/documents (multipart: documentType, file)
+    if (!USE_MOCK_API && !cleanId) {
+      throw new Error("Seller ID missing. Please sign in again or complete Step 1 (Personal & KYC) first.");
+    }
     if (!USE_MOCK_API) {
       if (!(uploadFile instanceof File || uploadFile instanceof Blob)) {
         throw new Error('Please select a valid document file (JPG, PNG or PDF) to upload.');
@@ -983,6 +1002,9 @@ export const sellerOnboardingService = {
    */
   async finalSubmit(sellerId, extraData = {}) {
     const cleanId = safeNumericSellerId(sellerId);
+    if (!USE_MOCK_API && !cleanId) {
+      throw new Error("Seller ID missing. Please sign in again or complete Step 1 (Personal & KYC) first.");
+    }
     if (!USE_MOCK_API) {
       try {
         const response = await apiClient.post(`/api/seller/onboarding/${cleanId}/final-submit`, {
@@ -1026,7 +1048,8 @@ export function toBackendDocumentType(documentType) {
  * Clean Numeric Seller ID Resolver (converts strings like 'seller_101' -> '9')
  */
 export function normalizeSellerId(rawId) {
-  return String(safeNumericSellerId(rawId));
+  const id = safeNumericSellerId(rawId);
+  return id ? String(id) : "";
 }
 
 /**
@@ -1051,6 +1074,8 @@ export function normalizeDocumentItem(doc, defaultType = '') {
     status = 'Verified';
   } else if (rawStatus.includes('REJECT')) {
     status = 'Rejected';
+  } else if (rawStatus.includes('EXPIRE')) {
+    status = 'Expired';
   } else if (rawStatus.includes('PEND') || rawStatus.includes('REVIEW') || rawStatus.includes('UPLOAD')) {
     status = 'Pending';
   } else if (rawStatus.includes('NOT') || rawStatus === 'UNUPLOADED') {

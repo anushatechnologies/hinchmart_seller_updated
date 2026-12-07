@@ -23,6 +23,7 @@ import { Button } from '../../components/common/Button';
 import { DynamicSpecRenderer } from '../../components/products/DynamicSpecRenderer';
 import { ImageUploader } from '../../components/products/ImageUploader';
 import { PricingTierEditor } from '../../components/pricing/PricingTierEditor';
+import { ShippingInventoryFields } from '../../components/products/ShippingInventoryFields';
 import { Skeleton } from '../../components/common/Skeleton';
 
 export function EditProductPage() {
@@ -727,6 +728,8 @@ export function EditProductPage() {
             />
           </div>
         </div>
+
+        <ShippingInventoryFields value={formData} onChange={handleFieldChange} />
 
         <div className="flex justify-end gap-3 pt-4">
           <Button variant="secondary" onClick={() => navigate('/seller/products')}>

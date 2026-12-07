@@ -109,39 +109,62 @@ export const quotationService = {
    * Request Body: { enquiryId, quotedPricePerUnit, validUntil, notes }
    */
   async createQuotation(quotationData) {
-    const enquiryId = Number(String(quotationData.enquiryId || '').replace(/^enq_/, '')) || 142;
-    const quotedPricePerUnit = Number(
-      quotationData.quotedPricePerUnit ?? quotationData.pricePerUnit ?? quotationData.items?.[0]?.unitPrice ?? 810.0
-    );
+    // Body of POST /api/seller/quotations:
+    // { enquiryId, buyerName, buyerEmail, validUntil, items: [{ productId, productName, quantity, unit, quotedRate, gstRate }],
+    //   freightCharges, paymentTerms, deliveryTimeline }
+    // No invented defaults: a quotation goes to a real buyer, so missing data is an error, not a placeholder.
+    const enquiryId = Number(String(quotationData.enquiryId || '').replace(/^enq_/, '')) || null;
     const rawValidUntil =
       quotationData.validUntil ||
-      new Date(Date.now() + (Number(quotationData.validityDays) || 15) * 86400000).toISOString();
-    const validUntil = String(rawValidUntil).includes('T')
-      ? String(rawValidUntil).split('T')[0]
-      : String(rawValidUntil);
-    const notes = quotationData.notes || quotationData.termsAndConditions || 'Includes free delivery to industrial zone';
+      (quotationData.validityDays
+        ? new Date(Date.now() + Number(quotationData.validityDays) * 86400000).toISOString()
+        : '');
+    const validUntil = String(rawValidUntil).split('T')[0];
+    const buyerName = String(quotationData.buyerName || quotationData.buyer?.name || '').trim();
+    const buyerEmail = String(quotationData.buyerEmail || quotationData.buyer?.email || '').trim();
+
+    const items = (quotationData.items || []).map((i) => {
+      const quantity = Number(i.quantity);
+      const listRate = Number(i.quotedRate ?? i.unitPrice ?? i.price);
+      const discount = Number(i.discountPercent || 0);
+      // Quoted rate is the per-unit price after the line discount (before GST)
+      const quotedRate =
+        i.netTaxable !== undefined && quantity > 0
+          ? Number(i.netTaxable) / quantity
+          : listRate * (1 - Math.min(Math.max(discount, 0), 100) / 100);
+      const productId = Number(String(i.productId ?? '').replace(/^sp_/, ''));
+      return {
+        productId: productId > 0 ? productId : undefined,
+        productName: String(i.productName || i.productTitle || i.name || '').trim(),
+        quantity,
+        unit: i.unit || undefined,
+        quotedRate: Math.round(quotedRate * 100) / 100,
+        gstRate: Number(i.gstRate ?? 18),
+      };
+    });
+
+    const missing = [];
+    if (!buyerName) missing.push('buyer name');
+    if (!validUntil) missing.push('validity date');
+    if (items.length === 0) missing.push('at least one item');
+    items.forEach((it, idx) => {
+      if (!it.productName) missing.push(`item ${idx + 1} name`);
+      if (!(it.quantity > 0)) missing.push(`item ${idx + 1} quantity`);
+      if (!(it.quotedRate > 0)) missing.push(`item ${idx + 1} rate`);
+    });
+    if (missing.length) {
+      throw new Error(`Please fill in: ${missing.join(', ')}.`);
+    }
 
     const payload = {
-      enquiryId,
-      quotedPricePerUnit,
+      enquiryId: enquiryId || undefined,
+      buyerName,
+      buyerEmail: buyerEmail || undefined,
       validUntil,
-      notes,
-      freightCharges: Number(quotationData.freightCharges || quotationData.freightCharge || 0),
-      paymentTerms: quotationData.paymentTerms || '50% Advance, 50% on Delivery',
-      deliveryTimeline: quotationData.deliveryTimeline || 'Within 48 hours of PO',
-      buyerName: quotationData.buyerName || quotationData.buyer?.name || 'Buyer',
-      buyerEmail: quotationData.buyerEmail || quotationData.buyer?.email || 'buyer@example.com',
-      buyerPhone: quotationData.buyerPhone || quotationData.buyer?.phone || '+91 98765 12345',
-      validityDays: Number(quotationData.validityDays || 15),
-      freightCharge: Number(quotationData.freightCharge || quotationData.freightCharges || 0),
-      items: (quotationData.items || []).map((i) => ({
-        productId: Number(String(i.productId || '').replace(/^sp_/, '')) || i.productId || 1,
-        productTitle: i.productTitle || i.name || i.productName || 'Product',
-        productName: i.productName || i.productTitle || i.name || 'Product',
-        quantity: Number(i.quantity || 1),
-        unitPrice: Number(i.unitPrice || i.price || quotedPricePerUnit),
-        gstRate: Number(i.gstRate || 18),
-      })),
+      items,
+      freightCharges: Number(quotationData.freightCharges ?? quotationData.freightCharge ?? 0),
+      paymentTerms: quotationData.paymentTerms || undefined,
+      deliveryTimeline: quotationData.deliveryTimeline || quotationData.deliveryTerms || undefined,
     };
 
     if (!USE_MOCK_API) {
@@ -161,30 +184,18 @@ export const quotationService = {
     return db.createQuotation(quotationData);
   },
 
+  // The Seller API offers only POST and GET /api/seller/quotations: a sent quotation cannot be edited or deleted.
   async updateQuotation(id, updates) {
-    const cleanId = String(id).replace(/^quot_/, '').trim();
     if (!USE_MOCK_API) {
-      try {
-        const response = await apiClient.put(`/api/seller/quotations/${cleanId}`, updates);
-        const data = response.data?.data || response.data;
-        if (data) return normalizeQuotationItem(data);
-      } catch (apiErr) {
-        throw new Error(apiErr?.response?.data?.message || apiErr?.message || 'Failed to update quotation.');
-      }
+      throw new Error('A quotation cannot be changed after it is sent. Create a new quotation with the revised terms.');
     }
     await delay(250);
     return db.updateQuotation(id, updates);
   },
 
   async deleteQuotation(id) {
-    const cleanId = String(id).replace(/^quot_/, '').trim();
     if (!USE_MOCK_API) {
-      try {
-        await apiClient.delete(`/api/seller/quotations/${cleanId}`);
-        return true;
-      } catch (apiErr) {
-        throw new Error(apiErr?.response?.data?.message || apiErr?.message || 'Failed to delete quotation.');
-      }
+      throw new Error('A sent quotation cannot be deleted.');
     }
     await delay(200);
     return db.deleteQuotation(id);

@@ -7,11 +7,6 @@ const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.
 export const API_BASE_URL = env.VITE_API_BASE_URL || 'https://api.hinchmart.com';
 export const USE_MOCK_API = env.VITE_USE_MOCK_API === 'true';
 
-// Default seller credentials for offline / unauthenticated guest exploration
-const DEFAULT_SELLER_EMAIL = 'rajesh.apex7971@hinchmart.com';
-const DEFAULT_SELLER_PWD = 'Password@123';
-const DEFAULT_SELLER_ID = '16';
-
 const TOKEN_STORAGE_KEYS = [
   'hinchmart_seller_token',
   'accessToken',
@@ -436,19 +431,14 @@ apiClient.interceptors.request.use(
       typeof localStorage !== 'undefined'
         ? localStorage.getItem('sellerId') || localStorage.getItem('hinchmart_seller_id')
         : null;
+    // X-Seller-Id is informational only (the backend always takes the seller from the token).
+    // Send it only when this session's real seller id is known; never a placeholder id.
     const currentSeller = db.getSeller();
-    const rawSellerId = storedSellerId || currentSeller?.sellerId || currentSeller?.id || DEFAULT_SELLER_ID;
-    let headerSellerId = DEFAULT_SELLER_ID;
-    if (typeof rawSellerId === 'number' && rawSellerId > 0 && rawSellerId <= 2147483647) {
-      headerSellerId = String(rawSellerId);
-    } else if (typeof rawSellerId === 'string') {
-      const clean = rawSellerId.replace(/^seller_/, '');
-      const parsed = parseInt(clean, 10);
-      if (!isNaN(parsed) && parsed > 0 && parsed <= 2147483647) {
-        headerSellerId = String(parsed);
-      }
+    const rawSellerId = storedSellerId || currentSeller?.sellerId || currentSeller?.id || null;
+    const parsedSellerId = parseInt(String(rawSellerId ?? '').replace(/^seller_/, ''), 10);
+    if (!isNaN(parsedSellerId) && parsedSellerId > 0 && parsedSellerId <= 2147483647) {
+      config.headers['X-Seller-Id'] = String(parsedSellerId);
     }
-    config.headers['X-Seller-Id'] = headerSellerId;
 
     // Normalize URL path to prevent duplicate /api/api/
     if (config.url) {
@@ -471,9 +461,14 @@ apiClient.interceptors.response.use(
     const status = error?.response?.status;
     const reqUrl = originalRequest?.url || '';
 
-    // Automatically record 403 Forbidden endpoints to avoid repeated failing requests
+    // Remember an endpoint as forbidden only for the account-level 403 ("not registered as an approved
+    // seller"). A 403 for one resource (e.g. another seller's order or product) says nothing about the
+    // endpoint as a whole, so it must not block it for the rest of the session.
     if (status === 403 && reqUrl) {
-      markSellerApiForbidden(reqUrl);
+      const msg = String(error?.response?.data?.message || '').toLowerCase();
+      if (msg.includes('approved seller') || msg.includes('seller onboarding')) {
+        markSellerApiForbidden(reqUrl);
+      }
     }
 
     if (status === 401 && originalRequest && !reqUrl.includes('/api/auth/sync')) {

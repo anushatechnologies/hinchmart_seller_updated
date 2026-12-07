@@ -47,6 +47,9 @@ import { InventoryStockPage } from '../pages/inventory/InventoryStockPage';
 import { LowStockPage } from '../pages/inventory/LowStockPage';
 import { WarehousesPage } from '../pages/inventory/WarehousesPage';
 
+// Discounts
+import { DiscountsPage } from '../pages/discounts/DiscountsPage';
+
 // Orders
 import { OrdersListPage } from '../pages/orders/OrdersListPage';
 import { CreateOrderPage } from '../pages/orders/CreateOrderPage';
@@ -220,6 +223,7 @@ export function AppRoutes() {
         <Route path="pricing" element={<PriceManagementPage />} />
         <Route path="pricing/bulk" element={<BulkPricingPage />} />
         <Route path="pricing/settings" element={<PriceSettingsPage />} />
+        <Route path="discounts" element={<DiscountsPage />} />
 
         {/* Inventory */}
         <Route path="inventory" element={<InventoryStockPage />} />

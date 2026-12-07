@@ -28,6 +28,7 @@ import { UNITS, GST_RATES } from '../../constants/units';
 import { useUIStore } from '../../store/uiStore';
 import { uploadService } from '../../services/upload.service';
 import { compressImageFile } from '../../utils/imageCompressor';
+import { ShippingInventoryFields } from '../../components/products/ShippingInventoryFields';
 
 export function AddProductPage() {
   const navigate = useNavigate();
@@ -66,6 +67,17 @@ export function AddProductPage() {
   const [widthMm, setWidthMm] = useState('');
   const [heightMm, setHeightMm] = useState('');
   const [weightKg, setWeightKg] = useState('');
+
+  // Packed (shipping) size, low stock alert and source warehouse
+  const [shippingFields, setShippingFields] = useState({
+    packedLengthMm: '',
+    packedWidthMm: '',
+    packedHeightMm: '',
+    packedWeightKg: '',
+    lowStockThreshold: '',
+    warehouseId: '',
+  });
+  const handleShippingFieldChange = (field, val) => setShippingFields((prev) => ({ ...prev, [field]: val }));
 
   // Bulk Pricing Tiers State
   const [bulkPricingTiers, setBulkPricingTiers] = useState([]);
@@ -317,6 +329,12 @@ export function AddProductPage() {
       widthMm: widthMm !== '' ? Number(widthMm) : undefined,
       heightMm: heightMm !== '' ? Number(heightMm) : undefined,
       weightKg: weightKg !== '' ? Number(weightKg) : undefined,
+      packedLengthMm: shippingFields.packedLengthMm !== '' ? Number(shippingFields.packedLengthMm) : undefined,
+      packedWidthMm: shippingFields.packedWidthMm !== '' ? Number(shippingFields.packedWidthMm) : undefined,
+      packedHeightMm: shippingFields.packedHeightMm !== '' ? Number(shippingFields.packedHeightMm) : undefined,
+      packedWeightKg: shippingFields.packedWeightKg !== '' ? Number(shippingFields.packedWeightKg) : undefined,
+      lowStockThreshold: shippingFields.lowStockThreshold !== '' ? Number(shippingFields.lowStockThreshold) : undefined,
+      warehouseId: shippingFields.warehouseId !== '' ? Number(shippingFields.warehouseId) : undefined,
       images: images,
       imageUrl: images[0] || null,
       bulkPricingTiers: cleanBulkPricingTiers,
@@ -745,6 +763,8 @@ export function AddProductPage() {
               </div>
             </div>
           </div>
+
+          <ShippingInventoryFields value={shippingFields} onChange={handleShippingFieldChange} />
 
           {/* ========================================================================= */}
           {/* MOBILE CARD 3: WHOLESALE BULK TIER PRICING                                */}
@@ -1434,6 +1454,8 @@ export function AddProductPage() {
               </div>
             </div>
           </div>
+
+          <ShippingInventoryFields value={shippingFields} onChange={handleShippingFieldChange} />
 
           {/* ========================================================================= */}
           {/* CARD 3B: WHOLESALE BULK PRICING TIERS                                     */}

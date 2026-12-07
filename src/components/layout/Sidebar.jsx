@@ -28,6 +28,7 @@ import {
   Layers,
   Store,
   LifeBuoy,
+  Percent,
   User,
   Home,
 } from 'lucide-react';
@@ -64,6 +65,7 @@ const ICON_MAP = {
   Layers,
   Store,
   LifeBuoy,
+  Percent,
 };
 
 export function Sidebar() {

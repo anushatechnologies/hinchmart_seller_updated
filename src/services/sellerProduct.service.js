@@ -187,10 +187,10 @@ export function normalizeSellerProduct(p) {
   const specifications = typeof rawSpecs === 'object' && rawSpecs !== null ? rawSpecs : {};
 
   const rawThickness = p.thicknessMm ?? p.thickness_mm ?? p.thickness ?? null;
-  const rawLength = p.lengthMm ?? p.length_mm ?? p.length ?? p.packed_length_mm ?? p.packedLengthMm ?? null;
-  const rawWidth = p.widthMm ?? p.width_mm ?? p.width ?? p.packed_width_mm ?? p.packedWidthMm ?? null;
-  const rawHeight = p.heightMm ?? p.height_mm ?? p.height ?? p.packed_height_mm ?? p.packedHeightMm ?? null;
-  const rawWeight = p.weightKg ?? p.weight_kg ?? p.weight ?? p.packed_weight_kg ?? p.packedWeightKg ?? null;
+  const rawLength = p.lengthMm ?? p.length_mm ?? p.length ?? null;
+  const rawWidth = p.widthMm ?? p.width_mm ?? p.width ?? null;
+  const rawHeight = p.heightMm ?? p.height_mm ?? p.height ?? null;
+  const rawWeight = p.weightKg ?? p.weight_kg ?? p.weight ?? null;
 
   const resolvedDims = extractDimensionsFromSpecs(specifications, {
     lengthMm: rawLength,
@@ -247,16 +247,15 @@ export function normalizeSellerProduct(p) {
     weight: finalWeightKg,
     weightGrams: finalWeightGrams,
     weight_grams: finalWeightGrams,
-    packedLengthMm: finalLengthMm,
-    packed_length_mm: finalLengthMm,
-    packedWidthMm: finalWidthMm,
-    packed_width_mm: finalWidthMm,
-    packedHeightMm: finalHeightMm,
-    packed_height_mm: finalHeightMm,
-    packedWeightKg: finalWeightKg,
-    packed_weight_kg: finalWeightKg,
-    packedDimensionsVerified: Boolean(p.packed_dimensions_verified ?? p.packedDimensionsVerified ?? (finalLengthMm && finalWidthMm)),
-    packed_dimensions_verified: p.packed_dimensions_verified ?? (finalLengthMm && finalWidthMm ? 1 : 0),
+    // Packed (shipping) size is its own data; never copy the product size into it
+    packedLengthMm: p.packedLengthMm ?? p.packed_length_mm ?? null,
+    packedWidthMm: p.packedWidthMm ?? p.packed_width_mm ?? null,
+    packedHeightMm: p.packedHeightMm ?? p.packed_height_mm ?? null,
+    packedWeightKg: p.packedWeightKg ?? p.packed_weight_kg ??
+      (p.packedWeightGrams ?? p.packed_weight_grams ? Number(p.packedWeightGrams ?? p.packed_weight_grams) / 1000 : null),
+    packedDimensionsVerified: Boolean(p.packedDimensionsVerified ?? p.packed_dimensions_verified),
+    lowStockThreshold: p.lowStockThreshold ?? p.low_stock_threshold ?? null,
+    warehouseId: p.warehouseId ?? p.warehouse_id ?? null,
     active: p.active !== undefined ? Boolean(p.active) : status === 'APPROVED',
     status, // PENDING | APPROVED | REJECTED | INACTIVE | DELETED_BY_ADMIN
     approvalStatus: status === 'APPROVED' ? 'APPROVED' : (status === 'REJECTED' ? 'REJECTED' : (status === 'INACTIVE' ? 'INACTIVE' : (status === 'DELETED_BY_ADMIN' ? 'DELETED_BY_ADMIN' : 'PENDING'))),
@@ -281,6 +280,34 @@ export function normalizeSellerProduct(p) {
     createdAt: p.createdAt || new Date().toISOString(),
     updatedAt: p.updatedAt || new Date().toISOString(),
   };
+}
+
+/**
+ * Picks the shipping-size and stock-setting fields of SellerProductCreateRequest that are present:
+ * packedLengthMm, packedWidthMm, packedHeightMm, packedWeightKg / packedWeightGrams, lowStockThreshold, warehouseId.
+ * Empty values are omitted so a partial update never wipes them.
+ */
+export function pickShippingAndStockFields(src = {}) {
+  const out = {};
+  const num = (v) => (v === '' || v === null || v === undefined || isNaN(Number(v)) ? undefined : Number(v));
+  const fields = {
+    packedLengthMm: src.packedLengthMm ?? src.packed_length_mm,
+    packedWidthMm: src.packedWidthMm ?? src.packed_width_mm,
+    packedHeightMm: src.packedHeightMm ?? src.packed_height_mm,
+    packedWeightKg: src.packedWeightKg ?? src.packed_weight_kg,
+    packedWeightGrams: src.packedWeightGrams ?? src.packed_weight_grams,
+    lowStockThreshold: src.lowStockThreshold ?? src.low_stock_threshold,
+    warehouseId: src.warehouseId ?? src.warehouse_id,
+  };
+  Object.entries(fields).forEach(([k, v]) => {
+    const n = num(String(v ?? '').replace(/^wh_/, ''));
+    if (n !== undefined && n >= 0) out[k] = k === 'warehouseId' || k === 'lowStockThreshold' ? Math.round(n) : n;
+  });
+  if (out.packedWeightKg !== undefined && out.packedWeightGrams === undefined) {
+    out.packedWeightGrams = Math.round(out.packedWeightKg * 1000);
+  }
+  if (out.warehouseId === 0) delete out.warehouseId;
+  return out;
 }
 
 export function resolveNumericSellerId(rawId) {
@@ -364,13 +391,33 @@ export const sellerProductService = {
         let sellerFetchSucceeded = false;
         if (canAccessSellerApi('/api/seller/products')) {
           try {
-            const sellerRes = await apiClient.get('/api/seller/products', { params: { limit: 100 }, timeout: 5000 });
-            const rawSeller = sellerRes?.data?.data || sellerRes?.data;
-            liveSellerProducts = Array.isArray(rawSeller)
-              ? rawSeller
-              : (rawSeller?.products || rawSeller?.items || []);
+            // GET /api/seller/products?page=&limit= -> { success, total, page, limit, data: [...] }
+            // Walk every page so sellers with more than one page of products see all of them.
+            const PAGE_SIZE = 100;
+            const MAX_PAGES = 50;
+            let page = 1;
+            let total = Infinity;
+            do {
+              const sellerRes = await apiClient.get('/api/seller/products', {
+                params: { page, limit: PAGE_SIZE },
+                timeout: 15000,
+              });
+              const rawSeller = sellerRes?.data?.data || sellerRes?.data;
+              const batch = Array.isArray(rawSeller)
+                ? rawSeller
+                : (rawSeller?.products || rawSeller?.items || []);
+              liveSellerProducts.push(...batch);
+              const reportedTotal = Number(sellerRes?.data?.total);
+              total = Number.isFinite(reportedTotal) && reportedTotal >= 0
+                ? reportedTotal
+                : (batch.length === PAGE_SIZE ? Infinity : liveSellerProducts.length);
+              if (batch.length === 0) break;
+              page += 1;
+            } while (liveSellerProducts.length < total && page <= MAX_PAGES);
             sellerFetchSucceeded = true;
           } catch (sellerErr) {
+            // Keep the pages that already loaded if a later page fails
+            if (liveSellerProducts.length > 0) sellerFetchSucceeded = true;
             if (sellerErr?.response?.status === 403) {
               markSellerApiForbidden('/api/seller/products');
             }
@@ -830,67 +877,61 @@ export const sellerProductService = {
     let brandId = Number(rawBrandId);
     let brandName = rawBrandName || 'Brand';
 
+    // Resolution is by exact name/slug only. Never fall back to "first search result" (that silently files
+    // products under the wrong taxonomy) and never create catalog entries from the product form
+    // (sellers request new categories via /api/seller/category-requests).
+    const slugOf = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+    const exactMatch = (list, name, nameKeys) =>
+      list.find((e) =>
+        nameKeys.some((k) => String(e[k] || '').toLowerCase() === String(name).toLowerCase()) ||
+        (e.slug && String(e.slug).toLowerCase() === slugOf(name))
+      );
+    const listOf = (res, key) => (Array.isArray(res.data) ? res.data : (res.data?.data || res.data?.[key] || []));
+
     // 1. Resolve Category
     if (!Number.isInteger(catId) || catId <= 0 || catId > 2147483647) {
       catId = null;
-      try {
-        const catRes = await apiClient.get('/api/categories', { params: { search: catName, limit: 20 } });
-        const cats = Array.isArray(catRes.data) ? catRes.data : (catRes.data?.data || catRes.data?.categories || []);
-        const matchedCat = cats.find(c =>
-          (c.name || c.title || '').toLowerCase() === catName.toLowerCase() ||
-          (c.slug || '').toLowerCase() === catName.toLowerCase().replace(/[^a-z0-9]+/g, '-')
-        ) || cats[0];
-        if (matchedCat) {
-          catId = Number(matchedCat.id || matchedCat.categoryId);
-          catName = matchedCat.name || matchedCat.title || catName;
-        } else {
-          const newCat = await categoryService.createCategory({ name: catName });
-          catId = Number(newCat?.id || newCat?.categoryId);
-        }
-      } catch (_) {}
+      if (rawCatName) {
+        try {
+          const catRes = await apiClient.get('/api/categories', { params: { search: catName, limit: 50 } });
+          const matchedCat = exactMatch(listOf(catRes, 'categories'), catName, ['name', 'title']);
+          if (matchedCat) {
+            catId = Number(matchedCat.id || matchedCat.categoryId);
+            catName = matchedCat.name || matchedCat.title || catName;
+          }
+        } catch (_) {}
+      }
     }
 
     // 2. Resolve Subcategory
     if (!Number.isInteger(subId) || subId <= 0 || subId > 2147483647) {
       subId = null;
-      try {
-        const subRes = await apiClient.get('/api/subcategories', { params: { search: subName, limit: 20 } });
-        const subs = Array.isArray(subRes.data) ? subRes.data : (subRes.data?.data || subRes.data?.subcategories || []);
-        const matchedSub = subs.find(s =>
-          (catId ? String(s.categoryId) === String(catId) : true) &&
-          ((s.name || s.title || '').toLowerCase() === subName.toLowerCase() ||
-           (s.slug || '').toLowerCase() === subName.toLowerCase().replace(/[^a-z0-9]+/g, '-'))
-        ) || subs.find(s => (s.name || s.title || '').toLowerCase() === subName.toLowerCase()) || subs[0];
-
-        if (matchedSub) {
-          subId = Number(matchedSub.id || matchedSub.subcategoryId);
-          subName = matchedSub.name || matchedSub.title || subName;
-        } else if (catId) {
-          const newSub = await categoryService.createSubcategory({ name: subName, categoryId: catId });
-          subId = Number(newSub?.id || newSub?.subcategoryId);
-        }
-      } catch (_) {}
+      if (rawSubName) {
+        try {
+          const subRes = await apiClient.get('/api/subcategories', { params: { search: subName, limit: 50 } });
+          const subs = listOf(subRes, 'subcategories').filter((s) => !catId || String(s.categoryId) === String(catId));
+          const matchedSub = exactMatch(subs, subName, ['name', 'title']);
+          if (matchedSub) {
+            subId = Number(matchedSub.id || matchedSub.subcategoryId);
+            subName = matchedSub.name || matchedSub.title || subName;
+          }
+        } catch (_) {}
+      }
     }
 
     // 3. Resolve Brand
     if (!Number.isInteger(brandId) || brandId <= 0 || brandId > 2147483647) {
       brandId = null;
-      try {
-        const brandRes = await apiClient.get('/api/brands', { params: { search: brandName, limit: 20 } });
-        const brands = Array.isArray(brandRes.data) ? brandRes.data : (brandRes.data?.data || brandRes.data?.brands || []);
-        const matchedBrand = brands.find(b =>
-          (b.name || b.brandName || '').toLowerCase() === brandName.toLowerCase() ||
-          (b.slug || '').toLowerCase() === brandName.toLowerCase().replace(/[^a-z0-9]+/g, '-')
-        ) || brands[0];
-
-        if (matchedBrand) {
-          brandId = Number(matchedBrand.id || matchedBrand.brandId);
-          brandName = matchedBrand.name || matchedBrand.brandName || brandName;
-        } else {
-          const newBrand = await categoryService.createBrand({ name: brandName, categoryId: catId, subcategoryId: subId });
-          brandId = Number(newBrand?.id || newBrand?.brandId);
-        }
-      } catch (_) {}
+      if (rawBrandName) {
+        try {
+          const brandRes = await apiClient.get('/api/brands', { params: { search: brandName, limit: 50 } });
+          const matchedBrand = exactMatch(listOf(brandRes, 'brands'), brandName, ['name', 'brandName']);
+          if (matchedBrand) {
+            brandId = Number(matchedBrand.id || matchedBrand.brandId);
+            brandName = matchedBrand.name || matchedBrand.brandName || brandName;
+          }
+        } catch (_) {}
+      }
     }
 
     return {
@@ -910,9 +951,10 @@ export const sellerProductService = {
     const currentSeller = db.getSeller();
     const sellerId = String(currentSeller?.sellerId || currentSeller?.id || '');
 
-    const rawCatName = productData.categoryName || productData.category || 'Pencils';
-    const rawSubName = productData.subcategoryName || productData.subcategory || 'Color Pencil';
-    const rawBrandName = productData.brandName || productData.brand || 'Apsara';
+    // No hardcoded taxonomy defaults: never file a product under a category/brand the seller did not pick.
+    const rawCatName = productData.categoryName || productData.category || '';
+    const rawSubName = productData.subcategoryName || productData.subcategory || '';
+    const rawBrandName = productData.brandName || productData.brand || '';
 
     const { catId, catName, subId, subName, brandId, brandName } = await this.resolveRealBackendTaxonomy(
       productData.categoryId,
@@ -938,9 +980,10 @@ export const sellerProductService = {
     const mrp = Number(productData.mrp ?? (price ? Math.round(price * 1.15) : 0));
     const slug = productData.slug || (title ? title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') : `prod-${Date.now()}`);
 
-    const rawCatName = productData.categoryName || productData.category || 'Pencils';
-    const rawSubName = productData.subcategoryName || productData.subcategory || 'Color Pencil';
-    const rawBrandName = productData.brandName || productData.brand || 'Apsara';
+    // No hardcoded taxonomy defaults: never file a product under a category/brand the seller did not pick.
+    const rawCatName = productData.categoryName || productData.category || '';
+    const rawSubName = productData.subcategoryName || productData.subcategory || '';
+    const rawBrandName = productData.brandName || productData.brand || '';
 
     const { catId, catName, subId, subName, brandId, brandName } = await this.resolveRealBackendTaxonomy(
       productData.categoryId,
@@ -1214,9 +1257,10 @@ export const sellerProductService = {
       ? productData.images
       : (productData.imageUrl ? [productData.imageUrl] : []);
 
-    const rawCatName = productData.categoryName || productData.category || 'Pencils';
-    const rawSubName = productData.subcategoryName || productData.subcategory || 'Color Pencil';
-    const rawBrandName = productData.brandName || productData.brand || 'Apsara';
+    // No hardcoded taxonomy defaults: never file a product under a category/brand the seller did not pick.
+    const rawCatName = productData.categoryName || productData.category || '';
+    const rawSubName = productData.subcategoryName || productData.subcategory || '';
+    const rawBrandName = productData.brandName || productData.brand || '';
 
     const { catId, catName, subId, subName, brandId, brandName } = await this.resolveRealBackendTaxonomy(
       productData.categoryId,
@@ -1237,23 +1281,18 @@ export const sellerProductService = {
       ? Number(brandId)
       : (Number.isInteger(Number(productData.brandId)) && Number(productData.brandId) > 0 ? Number(productData.brandId) : null);
 
-    if (!finalBrandId) {
-      try {
-        const brandRes = await apiClient.get('/api/brands', { params: { search: brandName, limit: 10 } });
-        const brands = Array.isArray(brandRes.data) ? brandRes.data : (brandRes.data?.data || brandRes.data?.brands || []);
-        if (brands.length > 0) {
-          finalBrandId = Number(brands[0].brandId || brands[0].id);
-        }
-      } catch (_) {}
+    if (!finalBrandId && !USE_MOCK_API) {
+      // brandId is required by the backend; never substitute a random or hardcoded brand.
+      throw new Error('Please select a brand from the HinchMart catalog before submitting the product.');
     }
-    if (!finalBrandId) finalBrandId = 453; // Fallback to verified existing brand in database
 
+    // Product (item) dimensions only; packed/shipping dimensions are sent separately below.
     const resolvedDims = extractDimensionsFromSpecs(productData.specifications, {
-      lengthMm: productData.lengthMm ?? productData.length_mm ?? productData.length ?? productData.packedLengthMm ?? productData.packed_length_mm,
-      widthMm: productData.widthMm ?? productData.width_mm ?? productData.width ?? productData.packedWidthMm ?? productData.packed_width_mm,
-      heightMm: productData.heightMm ?? productData.height_mm ?? productData.height ?? productData.packedHeightMm ?? productData.packed_height_mm,
+      lengthMm: productData.lengthMm ?? productData.length_mm ?? productData.length,
+      widthMm: productData.widthMm ?? productData.width_mm ?? productData.width,
+      heightMm: productData.heightMm ?? productData.height_mm ?? productData.height,
       thicknessMm: productData.thicknessMm ?? productData.thickness_mm ?? productData.thickness,
-      weightKg: productData.weightKg ?? productData.weight_kg ?? productData.weight ?? productData.packedWeightKg ?? productData.packed_weight_kg,
+      weightKg: productData.weightKg ?? productData.weight_kg ?? productData.weight,
     });
 
     const parsedLength = resolvedDims.length !== null ? resolvedDims.length : undefined;
@@ -1274,27 +1313,30 @@ export const sellerProductService = {
     // Ensure all images are valid URLs (uploading to S3 if permitted, keeping safe fallbacks)
     const rawImgs = Array.isArray(images) ? images : (productData.imageUrl ? [productData.imageUrl] : []);
     const cleanImages = [];
+    let failedImageUploads = 0;
     for (const img of rawImgs) {
+      let url = null;
       if (typeof img === 'string' && (img.startsWith('http://') || img.startsWith('https://'))) {
-        cleanImages.push(img);
+        url = img;
       } else if (img instanceof File || img instanceof Blob) {
         try {
           const res = await uploadService.uploadProductImage(img);
-          if (res?.url) cleanImages.push(res.url);
+          url = res?.url || null;
         } catch (_) {}
       } else if (typeof img === 'string' && (img.startsWith('data:image/') || img.startsWith('blob:'))) {
         try {
           const res = await uploadService.uploadBase64Image(img);
-          if (res?.url) cleanImages.push(res.url);
-          else cleanImages.push(img);
-        } catch (_) {
-          cleanImages.push(img);
-        }
+          url = res?.url || null;
+        } catch (_) {}
       }
+      // Only real hosted URLs go to the backend (never base64 previews or another product's image)
+      if (url && /^https?:\/\//.test(url)) cleanImages.push(url);
+      else failedImageUploads += 1;
     }
-    // If no valid HTTP URL could be established, provide fallback catalog image
-    if (cleanImages.length === 0) {
-      cleanImages.push('https://hinchmart-storage-191481838776-ap-south-2-an.s3.ap-south-2.amazonaws.com/products/9f793e7c-ec86-44bf-bb48-19bd1d98f95c.webp');
+    if (failedImageUploads > 0 && !USE_MOCK_API) {
+      throw new Error(
+        `${failedImageUploads} product image(s) could not be uploaded. Please remove and re-add them, then submit again.`
+      );
     }
 
     // Strictly match com.hinchmart.dto.SellerProductCreateRequest schema
@@ -1328,6 +1370,7 @@ export const sellerProductService = {
     if (parsedHeight !== undefined && parsedHeight !== null) cleanApiPayload.heightMm = parsedHeight;
     if (parsedWeightKg !== undefined && parsedWeightKg !== null) cleanApiPayload.weightKg = parsedWeightKg;
     if (parsedWeightGrams !== undefined && parsedWeightGrams !== null) cleanApiPayload.weightGrams = parsedWeightGrams;
+    Object.assign(cleanApiPayload, pickShippingAndStockFields(productData));
 
     const payload = {
       ...cleanApiPayload,
@@ -1525,24 +1568,27 @@ export const sellerProductService = {
 
     const rawUpdateImgs = Array.isArray(images) ? images : (updates.imageUrl ? [updates.imageUrl] : []);
     const cleanImages = [];
+    let failedUpdateImages = 0;
     for (const img of rawUpdateImgs) {
+      let url = null;
       if (typeof img === 'string' && (img.startsWith('http://') || img.startsWith('https://'))) {
-        cleanImages.push(img);
+        url = img;
       } else if (img instanceof File || img instanceof Blob) {
         try {
-          const res = await uploadService.uploadProductImage(img);
-          if (res?.url && (res.url.startsWith('http://') || res.url.startsWith('https://'))) {
-            cleanImages.push(res.url);
-          }
+          url = (await uploadService.uploadProductImage(img))?.url || null;
         } catch (_) {}
       } else if (typeof img === 'string' && (img.startsWith('data:image/') || img.startsWith('blob:'))) {
         try {
-          const res = await uploadService.uploadBase64Image(img);
-          if (res?.url && (res.url.startsWith('http://') || res.url.startsWith('https://'))) {
-            cleanImages.push(res.url);
-          }
+          url = (await uploadService.uploadBase64Image(img))?.url || null;
         } catch (_) {}
       }
+      if (url && /^https?:\/\//.test(url)) cleanImages.push(url);
+      else failedUpdateImages += 1;
+    }
+    if (failedUpdateImages > 0 && !USE_MOCK_API) {
+      throw new Error(
+        `${failedUpdateImages} product image(s) could not be uploaded. Please remove and re-add them, then save again.`
+      );
     }
     if (cleanImages.length === 0 && localProd.imageUrl && (localProd.imageUrl.startsWith('http://') || localProd.imageUrl.startsWith('https://'))) {
       cleanImages.push(localProd.imageUrl);
@@ -1580,7 +1626,7 @@ export const sellerProductService = {
       categoryName: catName,
       subcategoryId: subId || undefined,
       subcategoryName: subName,
-      brandId: Number.isInteger(Number(brandId)) && Number(brandId) > 0 ? Number(brandId) : 1,
+      brandId: Number.isInteger(Number(brandId)) && Number(brandId) > 0 ? Number(brandId) : undefined,
       brandName,
       price,
       sellingPrice: updates.sellingPrice !== undefined ? Number(updates.sellingPrice) : price,
@@ -1614,17 +1660,8 @@ export const sellerProductService = {
       weight: parsedWeightKg,
       weightGrams: parsedWeightGrams,
       weight_grams: parsedWeightGrams,
-      // Packed dimensions for logistics vehicle allocation
-      packedLengthMm: parsedLength,
-      packed_length_mm: parsedLength,
-      packedWidthMm: parsedWidth,
-      packed_width_mm: parsedWidth,
-      packedHeightMm: parsedHeight,
-      packed_height_mm: parsedHeight,
-      packedWeightKg: parsedWeightKg,
-      packed_weight_kg: parsedWeightKg,
-      packedDimensionsVerified: parsedLength && parsedWidth ? 1 : undefined,
-      packed_dimensions_verified: parsedLength && parsedWidth ? 1 : undefined,
+      // Packed (shipping) dimensions come from their own fields, never copied from the product size
+      ...pickShippingAndStockFields({ ...localProd, ...updates }),
       imageUrl: cleanImages[0] || localProd.imageUrl || null,
       images: cleanImages,
       specifications: cleanSpecs,
@@ -1665,6 +1702,8 @@ export const sellerProductService = {
     if (parsedHeight !== undefined && parsedHeight !== null) cleanUpdatePayload.heightMm = parsedHeight;
     if (parsedWeightKg !== undefined && parsedWeightKg !== null) cleanUpdatePayload.weightKg = parsedWeightKg;
     if (parsedWeightGrams !== undefined && parsedWeightGrams !== null) cleanUpdatePayload.weightGrams = parsedWeightGrams;
+    // PUT changes only the fields sent: send packed/stock settings only if this update includes them
+    Object.assign(cleanUpdatePayload, pickShippingAndStockFields(updates));
 
     let createdItem = null;
     let backendSaved = false;
@@ -1826,26 +1865,16 @@ export const sellerProductService = {
     const targetId = String(id).replace(/^sp_/, '').trim();
 
     if (!USE_MOCK_API) {
+      // PATCH /api/seller/products/{id}/stock -> { success, message, data: { id: "sp_812", stockQty } }
+      let response;
       try {
-        let response;
-        try {
-          response = await apiClient.patch(`/api/seller/products/${targetId}/stock`, { stockQty: Number(stockQty) });
-        } catch (e) {
-          response = await apiClient.put(`/api/seller/products/${targetId}`, {
-            stockQty: Number(stockQty),
-            stock: Number(stockQty),
-            reason,
-          });
-        }
-        const rawData = response.data?.data || response.data;
-        if (rawData) {
-          try { db.updateSellerStock(sellerId, id, stockQty); } catch (_) {}
-          return normalizeSellerProduct(rawData);
-        }
-        return { id: targetId, stockQty: Number(stockQty), stock: Number(stockQty) };
+        response = await apiClient.patch(`/api/seller/products/${targetId}/stock`, { stockQty: Number(stockQty) });
       } catch (apiError) {
         throw new Error(apiError?.response?.data?.message || apiError?.message || 'Failed to update stock.');
       }
+      const newQty = Number(response.data?.data?.stockQty ?? stockQty);
+      try { db.updateSellerStock(sellerId, id, newQty); } catch (_) {}
+      return { id: targetId, productId: targetId, stockQty: newQty, stock: newQty };
     }
 
     await delay(100);
@@ -1864,33 +1893,31 @@ export const sellerProductService = {
     const sellerId = String(rawSellerId || '');
     const targetId = String(id).replace(/^sp_/, '').trim();
 
-    const payload = {
-      price: Number(priceData.price ?? priceData.sellingPrice),
-      sellingPrice: Number(priceData.sellingPrice ?? priceData.price),
-      mrp: Number(priceData.mrp ?? 0),
-      bulkPricingTiers: priceData.bulkPricingTiers || [],
-    };
+    // Send only the fields the caller actually supplied: a missing MRP or tier list must never be
+    // written as 0 / [] (that would wipe the existing values).
+    const hasNum = (v) => v !== undefined && v !== null && v !== '' && !isNaN(Number(v));
+    const payload = {};
+    const sp = priceData.sellingPrice ?? priceData.price;
+    if (hasNum(priceData.price ?? sp)) payload.price = Number(priceData.price ?? sp);
+    if (hasNum(sp)) payload.sellingPrice = Number(sp);
+    if (hasNum(priceData.mrp) && Number(priceData.mrp) > 0) payload.mrp = Number(priceData.mrp);
+    if (Array.isArray(priceData.bulkPricingTiers)) payload.bulkPricingTiers = priceData.bulkPricingTiers;
+    if (payload.mrp !== undefined && payload.sellingPrice !== undefined && payload.sellingPrice > payload.mrp) {
+      throw new Error('Selling price cannot be higher than MRP.');
+    }
+    if (Object.keys(payload).length === 0) {
+      throw new Error('Enter a price to update.');
+    }
 
     if (!USE_MOCK_API) {
+      // PATCH /api/seller/products/{id}/pricing -> { success, message } (no product in the response)
       try {
-        let response;
-        try {
-          response = await apiClient.patch(`/api/seller/products/${targetId}/pricing`, payload);
-        } catch (e) {
-          try {
-            response = await apiClient.put(`/api/seller/products/${targetId}`, payload);
-          } catch (e2) {
-            response = await apiClient.put(`/api/products/${targetId}`, payload);
-          }
-        }
-        const rawData = response.data?.data || response.data;
-        if (rawData) {
-          try { db.updateSellerPrice(sellerId, id, priceData); } catch (_) {}
-          return normalizeSellerProduct(rawData);
-        }
+        await apiClient.patch(`/api/seller/products/${targetId}/pricing`, payload);
       } catch (apiError) {
         throw new Error(apiError?.response?.data?.message || apiError?.message || 'Failed to update product pricing.');
       }
+      try { db.updateSellerPrice(sellerId, id, priceData); } catch (_) {}
+      return { id: targetId, productId: targetId, ...payload };
     }
 
     await delay(100);

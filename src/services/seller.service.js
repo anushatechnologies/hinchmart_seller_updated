@@ -8,7 +8,17 @@ import {
   onSellerPermissionsReset,
 } from './apiClient.js';
 import { db } from '../mock/db.js';
-import { sellerOnboardingService } from './sellerOnboarding.service.js';
+import { sellerOnboardingService, toBackendDocumentType } from './sellerOnboarding.service.js';
+
+/** Maps backend VerificationStatus to the label the Documents page shows. */
+function toDocumentStatusLabel(rawStatus) {
+  const s = String(rawStatus || '').toUpperCase();
+  if (s.includes('VERIF') || s.includes('APPROV')) return 'Verified';
+  if (s.includes('REJECT')) return 'Rejected';
+  if (s.includes('EXPIRE')) return 'Expired';
+  if (s === 'NOT_UPLOADED') return 'Not Uploaded';
+  return 'Pending';
+}
 import { inventoryService } from './inventory.service.js';
 
 let cachedStoreProfile = null;
@@ -69,12 +79,21 @@ export const sellerService = {
       }
 
       if (hasBankUpdate) {
+        const bank = updates.bankDetails;
+        const rawAccount = String(bank.accountNumber || '');
+        if (/[x•*]/i.test(rawAccount)) {
+          // The profile only ever holds the masked number; the backend needs the full one to change bank details
+          throw new Error('Please enter the full bank account number (the saved one is masked) to update bank details.');
+        }
         await sellerOnboardingService.submitBankDetails(resolvedId, {
-          accountHolderName: updates.bankDetails.accountName || updates.bankDetails.accountHolderName || current.name || '',
-          bankName: updates.bankDetails.bankName || '',
-          accountNumber: updates.bankDetails.accountNumber || '',
-          ifscCode: updates.bankDetails.ifsc || updates.bankDetails.ifscCode || '',
-          branch: updates.bankDetails.branch || '',
+          accountHolderName: bank.accountName || bank.accountHolderName || current.name || '',
+          bankName: bank.bankName || '',
+          accountNumber: rawAccount,
+          confirmAccountNumber: bank.confirmAccountNumber || rawAccount,
+          ifscCode: bank.ifsc || bank.ifscCode || '',
+          // Keep the existing account type instead of silently switching SAVINGS accounts to CURRENT
+          accountType: bank.accountType || current.bankDetails?.accountType || current.accountType || '',
+          branch: bank.branch || '',
         });
       }
     } else {
@@ -135,10 +154,12 @@ export const sellerService = {
       const merged = { ...tpl };
 
       // 1. Backend Match
-      const bMatch = backendList.find((m) => (m.documentType || m.type || '').toUpperCase() === tpl.documentType);
+      const bMatch = backendList.find(
+        (m) => toBackendDocumentType(m.documentType || m.type) === toBackendDocumentType(tpl.documentType)
+      );
       if (bMatch && bMatch.status && bMatch.status !== 'Not Uploaded') {
         Object.assign(merged, bMatch);
-        merged.status = bMatch.status === 'VERIFIED' ? 'Verified' : 'Pending';
+        merged.status = toDocumentStatusLabel(bMatch.status);
       }
 
       // 2. Local DB Compliance Document Match
@@ -156,7 +177,10 @@ export const sellerService = {
         merged.photoUrl = lMatch.photoUrl || lMatch.fileUrl || merged.photoUrl;
         merged.fileSize = lMatch.fileSize || merged.fileSize;
         merged.documentNumber = lMatch.documentNumber || merged.documentNumber;
-        merged.status = lMatch.status || (merged.status !== 'Not Uploaded' ? merged.status : 'Pending');
+        // The backend review status (Verified / Rejected / Expired) always wins over the local copy
+        if (!bMatch || merged.status === 'Not Uploaded') {
+          merged.status = lMatch.status || 'Pending';
+        }
         merged.notes = lMatch.notes || merged.notes;
       }
 
@@ -181,22 +205,20 @@ export const sellerService = {
    * Body: { documentType: "PAN", fileName: "...", fileUrl: "..." }
    */
   async uploadDocument(docData) {
-    if (hasValidLiveAuth()) {
+    if (!USE_MOCK_API) {
+      // POST /api/seller/documents (multipart: documentType, file). A real file is required and errors are shown.
+      if (!(docData.file instanceof File || docData.file instanceof Blob)) {
+        throw new Error('Please choose a document file (JPG, PNG or PDF) to upload.');
+      }
+      const docType = toBackendDocumentType(docData.documentType || docData.type);
+      const formData = new FormData();
+      formData.append('documentType', docType);
+      formData.append('file', docData.file, docData.fileName || docData.name || docData.file.name || `${docType.toLowerCase()}.pdf`);
       try {
-        const formData = new FormData();
-        const docType = docData.documentType || docData.type || 'PAN';
-        formData.append('documentType', docType);
-        if (docData.file instanceof File || docData.file instanceof Blob) {
-          formData.append('file', docData.file, docData.fileName || docData.name || `${docType.toLowerCase()}.pdf`);
-        } else {
-          formData.append('file', new Blob(['Statutory document content'], { type: 'text/plain' }), docData.fileName || docData.name || `${docType.toLowerCase()}.pdf`);
-        }
-
         const response = await apiClient.post('/api/seller/documents', formData);
-        const data = response.data?.data || response.data;
-        if (data) return data;
+        return response.data?.data || response.data;
       } catch (apiErr) {
-        // Fallback
+        throw new Error(apiErr?.response?.data?.message || apiErr?.message || 'Failed to upload document.');
       }
     }
 
@@ -338,14 +360,48 @@ export const sellerService = {
    * Request Body: { name, logoUrl, bannerUrl, description, minOrderValue, serviceRadiusKm }
    */
   async updateStoreProfile(storeData) {
-    const payload = {
-      name: String(storeData.name || storeData.storeName || storeData.businessName || '').trim(),
-      logoUrl: storeData.logoUrl || storeData.logo || null,
-      bannerUrl: storeData.bannerUrl || storeData.banner || null,
-      description: String(storeData.description || '').trim(),
-      minOrderValue: Number(storeData.minOrderValue || 0),
-      serviceRadiusKm: Number(storeData.serviceRadiusKm || 25),
+    // StoreUpdateRequest: name (required) + optional logo/banner/description/minOrderValue/serviceRadiusKm,
+    // address (addressLine1/2, landmark, city, state, pincode, country, latitude, longitude) and pickup contact.
+    // Fields not supplied by the caller keep their current server value, so a logo-only save never wipes the
+    // pickup address that delivery uses.
+    let current = {};
+    if (!USE_MOCK_API && hasValidLiveAuth()) {
+      try {
+        current = (await this.getStoreProfile()) || {};
+      } catch (_) {}
+    }
+    const pick = (key, ...aliases) => {
+      for (const k of [key, ...aliases]) {
+        if (storeData[k] !== undefined) return storeData[k];
+      }
+      return current[key];
     };
+    const text = (v) => (v === undefined || v === null || String(v).trim() === '' ? undefined : String(v).trim());
+    const num = (v) => (v === undefined || v === null || v === '' || isNaN(Number(v)) ? undefined : Number(v));
+
+    const payload = {
+      name: String(pick('name', 'storeName', 'businessName') || '').trim(),
+      logoUrl: text(pick('logoUrl', 'logo')),
+      bannerUrl: text(pick('bannerUrl', 'banner')),
+      description: text(pick('description')),
+      minOrderValue: num(pick('minOrderValue')),
+      serviceRadiusKm: num(pick('serviceRadiusKm')),
+      addressLine1: text(pick('addressLine1')),
+      addressLine2: text(pick('addressLine2')),
+      landmark: text(pick('landmark')),
+      city: text(pick('city')),
+      state: text(pick('state')),
+      pincode: text(pick('pincode')),
+      country: text(pick('country')),
+      latitude: num(pick('latitude')),
+      longitude: num(pick('longitude')),
+      pickupContactName: text(pick('pickupContactName')),
+      pickupContactPhone: text(pick('pickupContactPhone')),
+    };
+    Object.keys(payload).forEach((k) => payload[k] === undefined && delete payload[k]);
+    if (!payload.name) {
+      throw new Error('Store name is required.');
+    }
 
     cachedStoreProfile = null;
     cachedStoreSellerId = null;

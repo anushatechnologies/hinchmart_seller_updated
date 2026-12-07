@@ -153,43 +153,41 @@ export const orderService = {
         return null;
       };
 
-      // 1. Try dedicated seller endpoint if permitted & available: GET /api/seller/orders
-      if (canAccessSellerApi('/api/seller/orders') && isEndpointAvailable('/api/seller/orders')) {
-        try {
-          const response = await apiClient.get('/api/seller/orders', { params: queryParams });
-          const list = extractList(response);
-          if (Array.isArray(list)) {
-            return list.map(normalizeOrder);
-          }
-        } catch (err1) {
-          const st1 = err1?.response?.status;
-          if (st1 === 403) {
-            markSellerApiForbidden('/api/seller/orders');
-          } else if (st1 === 401 || st1 === 404 || st1 === 405) {
-            markEndpointUnavailable('/api/seller/orders');
-          }
-        }
-      }
+      // GET /api/seller/orders?status=&page=&limit= -> data: { content, totalElements, totalPages, page, limit }
+      // Walk every page so lists, counts and dashboards see all of the seller's orders, not just the first 20.
+      // Only `status` is a server filter; other filters are applied by the pages on the full list.
+      const PAGE_SIZE = 100;
+      const MAX_PAGES = 50;
+      const baseParams = { limit: PAGE_SIZE };
+      if (queryParams.status) baseParams.status = queryParams.status;
 
-      // 2. Fallback to general order endpoint: GET /api/orders
-      if (canAccessSellerApi('/api/orders') && isEndpointAvailable('/api/orders')) {
+      const all = [];
+      let page = 1;
+      let totalPages = 1;
+      do {
+        let response;
         try {
-          const response = await apiClient.get('/api/orders', { params: queryParams });
-          const list = extractList(response);
-          if (Array.isArray(list)) {
-            return list.map(normalizeOrder);
+          response = await apiClient.get('/api/seller/orders', { params: { ...baseParams, page } });
+        } catch (err) {
+          if (page === 1) {
+            const st = err?.response?.status;
+            throw new Error(
+              err?.response?.data?.message ||
+                (st === 403
+                  ? 'Your account is not an approved seller yet, so orders are not available.'
+                  : err?.message || 'Failed to load orders.')
+            );
           }
-        } catch (err2) {
-          const st2 = err2?.response?.status;
-          if (st2 === 403) {
-            markSellerApiForbidden('/api/orders');
-          } else if (st2 === 401 || st2 === 404 || st2 === 405) {
-            markEndpointUnavailable('/api/orders');
-          }
+          break; // keep what was already loaded if a later page fails
         }
-      }
+        const raw = response?.data?.data ?? response?.data;
+        const list = extractList(response) || [];
+        all.push(...list);
+        totalPages = Number(raw?.totalPages) || (list.length === PAGE_SIZE ? page + 1 : page);
+        page += 1;
+      } while (page <= totalPages && page <= MAX_PAGES);
 
-      return [];
+      return all.map(normalizeOrder);
     }
 
     await delay(150);
@@ -296,35 +294,27 @@ export const orderService = {
    */
   async getOrderById(id) {
     if (!USE_MOCK_API) {
-      if (canAccessSellerApi('/api/seller/orders') && isEndpointAvailable('/api/seller/orders')) {
-        try {
-          const response = await apiClient.get(`/api/seller/orders/${id}`);
-          const data = response.data?.data || response.data;
-          if (data) return normalizeOrder(data);
-        } catch (err1) {
-          const st1 = err1?.response?.status;
-          if (st1 === 403) markSellerApiForbidden('/api/seller/orders');
-          else if (st1 === 401 || st1 === 404 || st1 === 405) markEndpointUnavailable('/api/seller/orders');
-        }
-      }
-      if (canAccessSellerApi('/api/orders') && isEndpointAvailable('/api/orders')) {
-        try {
-          const response = await apiClient.get(`/api/orders/${id}`);
-          const data = response.data?.data || response.data;
-          if (data) return normalizeOrder(data);
-        } catch (err2) {
-          const st2 = err2?.response?.status;
-          if (st2 === 403) markSellerApiForbidden('/api/orders');
-          else if (st2 === 401 || st2 === 404 || st2 === 405) markEndpointUnavailable('/api/orders');
-        }
-      }
+      // GET /api/seller/orders/{id}. A 403/404 for one order is about THAT order only, so it must not
+      // disable the whole orders endpoint for the session.
       try {
-        const list = await this.getOrders();
-        const match = (list || []).find(
-          (o) => String(o.id) === String(id) || String(o.orderNumber) === String(id)
-        );
-        if (match) return match;
-      } catch (_) {}
+        const response = await apiClient.get(`/api/seller/orders/${id}`);
+        const data = response.data?.data || response.data;
+        if (data && (data.id || data.orderNumber)) return normalizeOrder(data);
+      } catch (err) {
+        const st = err?.response?.status;
+        if (st === 403) {
+          throw new Error(err?.response?.data?.message || 'This order does not contain any of your items.');
+        }
+        if (st !== 404 && st !== 400) {
+          throw new Error(err?.response?.data?.message || err?.message || 'Failed to load order.');
+        }
+      }
+      // Links may carry an order number (HM-2026-005531) instead of the numeric id
+      const list = await this.getOrders();
+      const match = (list || []).find(
+        (o) => String(o.id) === String(id) || String(o.orderNumber) === String(id)
+      );
+      if (match) return match;
       throw new Error(`Order ${id} not found.`);
     }
     await delay(100);

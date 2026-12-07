@@ -87,6 +87,11 @@ export const NAV_GROUPS = [
           { title: 'Price Settings', path: '/seller/pricing/settings' },
         ],
       },
+      {
+        title: 'Discounts & Coupons',
+        path: '/seller/discounts',
+        icon: 'Percent',
+      },
     ],
   },
   {

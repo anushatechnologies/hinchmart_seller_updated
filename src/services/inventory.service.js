@@ -149,61 +149,29 @@ export const inventoryService = {
     }
 
     if (!USE_MOCK_API) {
-      let stockSaved = false;
-      let lastError = null;
-
-      // 1. Direct stock update: PATCH /api/seller/products/{id}/stock
-      if (canAccessSellerApi('/api/seller/products')) {
-        try {
-          await apiClient.patch(`/api/seller/products/${cleanProductId}/stock`, { stockQty: newStock });
-          stockSaved = true;
-        } catch (err) {
-          const st = err?.response?.status;
-          if (st === 404 || st === 405) {
-            try {
-              await apiClient.put(`/api/seller/products/${cleanProductId}`, {
-                stockQty: newStock,
-                stock: newStock,
-                reason,
-              });
-              stockSaved = true;
-            } catch (putErr) {
-              lastError = putErr;
-            }
-          } else {
-            lastError = err;
-          }
-        }
-      }
-
-      // 2. Inventory adjust ledger fallback only if direct stock endpoint did not already persist
-      if (!stockSaved && canAccessSellerApi('/api/seller/inventory/adjust')) {
-        try {
-          const adjustType =
-            typeof adjustment === 'object' && adjustment?.adjustmentType
-              ? adjustment.adjustmentType
-              : 'set';
+      const warehouseId =
+        typeof adjustment === 'object' && adjustment !== null
+          ? Number(String(adjustment.warehouseId ?? '').replace(/^wh_/, '')) || null
+          : null;
+      try {
+        if (warehouseId) {
+          // Warehouse-specific change: POST /api/seller/inventory/adjust (ledger with reason)
+          const rawType = String(adjustment?.adjustmentType || 'set').toLowerCase();
+          const adjustType = ['add', 'subtract', 'set'].includes(rawType) ? rawType : 'set';
           await apiClient.post('/api/seller/inventory/adjust', {
             productId: Number(cleanProductId) || cleanProductId,
-            warehouseId: Number(adjustment?.warehouseId) || 1,
+            warehouseId,
             adjustmentType: adjustType,
             quantity: adjustType === 'set' ? newStock : qty,
-            stockQty: newStock,
             reason,
           });
-          stockSaved = true;
-        } catch (apiErr) {
-          if (apiErr?.response?.status === 403) {
-            markSellerApiForbidden('/api/seller/inventory/adjust');
-          }
-          if (!lastError) lastError = apiErr;
+        } else {
+          // Product total stock: PATCH /api/seller/products/{id}/stock. No other fallbacks and
+          // no made-up warehouse id: an error from the backend is shown to the seller.
+          await apiClient.patch(`/api/seller/products/${cleanProductId}/stock`, { stockQty: newStock });
         }
-      }
-
-      if (!stockSaved && lastError) {
-        throw new Error(
-          lastError?.response?.data?.message || lastError?.message || 'Failed to update stock balance on backend.'
-        );
+      } catch (err) {
+        throw new Error(err?.response?.data?.message || err?.message || 'Failed to update stock balance on backend.');
       }
     }
 
@@ -265,8 +233,25 @@ export const inventoryService = {
       if (!canAccessSellerApi('/api/seller/warehouses')) {
         throw new Error('Warehouse management is restricted until seller verification completes.');
       }
+      // Map to the Warehouse create body: name (required), contactPerson, phone, city, state, pincode,
+      // address, capacityTons, isDefault, status
+      const address =
+        whData.address ||
+        [whData.addressLine1, whData.addressLine2].filter((s) => String(s || '').trim()).join(', ');
+      const body = {
+        name: String(whData.name || '').trim() || [whData.city, 'Warehouse'].filter(Boolean).join(' '),
+        contactPerson: whData.contactPerson || undefined,
+        phone: whData.phone || whData.contactPhone || undefined,
+        city: whData.city || undefined,
+        state: whData.state || undefined,
+        pincode: whData.pincode ? String(whData.pincode).trim() : undefined,
+        address: address || undefined,
+        capacityTons: whData.capacityTons !== undefined && whData.capacityTons !== '' ? Number(whData.capacityTons) : undefined,
+        isDefault: whData.isDefault !== undefined ? Boolean(whData.isDefault) : undefined,
+        status: whData.status || 'ACTIVE',
+      };
       try {
-        const response = await apiClient.post('/api/seller/warehouses', whData);
+        const response = await apiClient.post('/api/seller/warehouses', body);
         const data = response.data?.data || response.data;
         if (data) return data;
       } catch (apiErr) {
@@ -281,36 +266,19 @@ export const inventoryService = {
     return db.createWarehouse(whData);
   },
 
+  // The Seller API only offers GET and POST /api/seller/warehouses. Editing or removing a warehouse
+  // is not available to sellers yet, so live mode says so instead of calling endpoints that do not exist.
   async updateWarehouse(id, updates) {
-    const cleanId = String(id).replace(/^wh_/, '').trim();
-    if (!USE_MOCK_API && canAccessSellerApi('/api/seller/warehouses')) {
-      try {
-        const response = await apiClient.put(`/api/seller/warehouses/${cleanId}`, updates);
-        const data = response.data?.data || response.data;
-        if (data) return data;
-      } catch (apiErr) {
-        if (apiErr?.response?.status === 403) {
-          markSellerApiForbidden('/api/seller/warehouses');
-        }
-        throw new Error(apiErr?.response?.data?.message || apiErr?.message || 'Failed to update warehouse.');
-      }
+    if (!USE_MOCK_API) {
+      throw new Error('Editing a warehouse is not available yet. Raise a help desk ticket to change warehouse details.');
     }
     await delay(150);
     return db.updateWarehouse(id, updates);
   },
 
   async deleteWarehouse(id) {
-    const cleanId = String(id).replace(/^wh_/, '').trim();
-    if (!USE_MOCK_API && canAccessSellerApi('/api/seller/warehouses')) {
-      try {
-        await apiClient.delete(`/api/seller/warehouses/${cleanId}`);
-        return true;
-      } catch (apiErr) {
-        if (apiErr?.response?.status === 403) {
-          markSellerApiForbidden('/api/seller/warehouses');
-        }
-        throw new Error(apiErr?.response?.data?.message || apiErr?.message || 'Failed to delete warehouse.');
-      }
+    if (!USE_MOCK_API) {
+      throw new Error('Removing a warehouse is not available yet. Raise a help desk ticket to deactivate it.');
     }
     await delay(150);
     return db.deleteWarehouse(id);

@@ -506,7 +506,7 @@ export const db = {
       name: sellerName,
       fullName: sellerName,
       email,
-      password: sellerData.password || sellerData.accountPassword || null,
+      // Passwords are never stored in browser storage (Firebase handles authentication)
       phone: cleanNumber ? `+91 ${cleanNumber}` : '+91 98201 54321',
       mobile: cleanNumber,
       companyName,
